@@ -48,29 +48,112 @@ REDIRECT = f"""<!DOCTYPE html>
 <meta name="color-scheme" content="dark light">
 <title>games · yungsamd17</title>
 <link rel="canonical" href="{LISTING_URL}">
-<meta http-equiv="refresh" content="0; url={LISTING_URL}">
+<noscript><meta http-equiv="refresh" content="5; url={LISTING_URL}"></noscript>
 <style>
-:root {{ color-scheme: dark; }}
+:root {{
+  color-scheme: dark;
+  --bg: #0e0e10;
+  --hi: #e8e8ec;
+  --mid: #808088;
+  --lo: #32323a;
+  --accent: #ff8a80;
+}}
+* {{ box-sizing: border-box; }}
 body {{
   margin: 0;
   min-height: 100svh;
   display: grid;
   place-items: center;
-  background: #0e0e10;
-  color: #e8e8ec;
+  background: var(--bg);
+  color: var(--hi);
   font: 15px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   text-align: center;
 }}
-p {{ margin: 0; padding: 24px; }}
-a {{ color: #ff8a80; }}
+main {{ padding: 24px; max-width: 420px; }}
+h1 {{ margin: 0 0 8px; font-size: 28px; letter-spacing: -0.02em; }}
+p {{ margin: 0; color: var(--mid); }}
+p a {{ color: var(--accent); text-decoration: none; }}
+p a:hover {{ text-decoration: underline; }}
+#status {{ margin-top: 20px; font-size: 17px; color: var(--hi); }}
+#count {{
+  display: inline-block;
+  min-width: 1.2em;
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  vertical-align: -4px;
+}}
+.buttons {{
+  margin-top: 24px;
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}}
+.button {{
+  font: inherit;
+  font-weight: 600;
+  padding: 10px 20px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-decoration: none;
+}}
+.button-primary {{ background: var(--accent); color: #1a1a1a; }}
+.button-secondary {{
+  background: transparent;
+  color: var(--hi);
+  border-color: var(--lo);
+}}
+.button-secondary:disabled {{ color: var(--mid); cursor: default; }}
+.button:focus-visible, a:focus-visible {{
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}}
 @media (prefers-color-scheme: light) {{
-  :root {{ color-scheme: light; }}
-  body {{ background: #e8e8ec; color: #1a1a1a; }}
+  :root {{
+    color-scheme: light;
+    --bg: #e8e8ec;
+    --hi: #1a1a1a;
+    --mid: #62626a;
+    --lo: #c8c8d0;
+  }}
 }}
 </style>
 </head>
 <body>
-<p>Games moved to <a href="{LISTING_URL}">yungsamd17.github.io/games</a>.</p>
+<main>
+<h1>Games</h1>
+<p>Games live at <a href="{LISTING_URL}">yungsamd17.github.io/games</a>.</p>
+<p id="status" aria-live="polite">Redirecting in <span id="count">5</span> seconds&hellip;</p>
+<div class="buttons">
+<a class="button button-primary" href="{LISTING_URL}">Go to games</a>
+<button class="button button-secondary" id="cancel" type="button">Cancel redirect</button>
+</div>
+</main>
+<script>
+(function () {{
+  var remaining = 5;
+  var count = document.getElementById("count");
+  var status = document.getElementById("status");
+  var cancel = document.getElementById("cancel");
+  var timer = setInterval(function () {{
+    remaining -= 1;
+    if (remaining <= 0) {{
+      clearInterval(timer);
+      window.location.replace("{LISTING_URL}");
+      return;
+    }}
+    count.textContent = remaining;
+  }}, 1000);
+  cancel.addEventListener("click", function () {{
+    clearInterval(timer);
+    status.textContent = "Redirect cancelled.";
+    cancel.disabled = true;
+  }});
+}})();
+</script>
 </body>
 </html>
 """
