@@ -46,16 +46,37 @@ REDIRECT = f"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>games · yungsamd17</title>
+<title>games \u00b7 yungsamd17</title>
 <link rel="canonical" href="{LISTING_URL}">
 <noscript><meta http-equiv="refresh" content="5; url={LISTING_URL}"></noscript>
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/_astro/inter-latin-wght-normal.Dx4kXJAl.woff2">
 <style>
+@font-face {{
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: fallback;
+  font-weight: 100 900;
+  src: url("/_astro/inter-latin-wght-normal.Dx4kXJAl.woff2") format("woff2-variations");
+}}
+@font-face {{
+  font-family: "Inter Fallback";
+  font-style: normal;
+  font-weight: 100 900;
+  src: local("Roboto"), local("Arial"), local("Liberation Sans"),
+    local("Helvetica Neue"), local("Noto Sans");
+  size-adjust: 103%;
+  ascent-override: 94.05%;
+  descent-override: 23.42%;
+  line-gap-override: 0%;
+}}
 :root {{
   color-scheme: dark;
   --bg: #0e0e10;
   --hi: #e8e8ec;
   --mid: #808088;
   --lo: #32323a;
+  --dim: #2a2a3080;
+  --item: #a0a0a8;
   --accent: #ff8a80;
 }}
 * {{ box-sizing: border-box; }}
@@ -66,22 +87,33 @@ body {{
   place-items: center;
   background: var(--bg);
   color: var(--hi);
-  font: 15px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 15px/1.5 "Inter Variable", "Inter Fallback", ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-align: center;
 }}
 main {{ padding: 24px; max-width: 420px; }}
-h1 {{ margin: 0 0 8px; font-size: 28px; letter-spacing: -0.02em; }}
-p {{ margin: 0; color: var(--mid); }}
-p a {{ color: var(--accent); text-decoration: none; }}
-p a:hover {{ text-decoration: underline; }}
-#status {{ margin-top: 20px; font-size: 17px; color: var(--hi); }}
+h1 {{
+  margin: 0 0 8px;
+  font-size: clamp(1.7rem, 5vw, 2.1rem);
+  letter-spacing: -.035em;
+}}
+p {{ margin: 0; color: var(--mid); font-weight: 300; }}
+p a {{
+  color: var(--hi);
+  text-decoration: none;
+  border-bottom: 1px solid var(--lo);
+  transition: border-color .15s;
+}}
+p a:hover, p a:active {{ border-color: var(--item); }}
+#status {{ margin-top: 20px; font-size: 17px; color: var(--mid); }}
 #count {{
   display: inline-block;
   min-width: 1.2em;
   font-size: 28px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: var(--accent);
+  color: var(--hi);
   vertical-align: -4px;
 }}
 .buttons {{
@@ -96,16 +128,18 @@ p a:hover {{ text-decoration: underline; }}
   font-weight: 600;
   padding: 10px 20px;
   border-radius: 999px;
-  border: 1px solid transparent;
+  border: 1px solid var(--lo);
   cursor: pointer;
   text-decoration: none;
+  transition: color .15s, border-color .15s, background-color .15s;
 }}
-.button-primary {{ background: var(--accent); color: #1a1a1a; }}
+.button-primary {{ background: var(--dim); color: var(--hi); }}
+.button-primary:hover {{ border-color: var(--mid); }}
 .button-secondary {{
   background: transparent;
-  color: var(--hi);
-  border-color: var(--lo);
+  color: var(--item);
 }}
+.button-secondary:hover:not(:disabled) {{ color: var(--hi); border-color: var(--mid); }}
 .button-secondary:disabled {{ color: var(--mid); cursor: default; }}
 .button:focus-visible, a:focus-visible {{
   outline: 2px solid var(--accent);
@@ -118,6 +152,8 @@ p a:hover {{ text-decoration: underline; }}
     --hi: #1a1a1a;
     --mid: #62626a;
     --lo: #c8c8d0;
+    --dim: #fafafa80;
+    --item: #4a4a4a;
   }}
 }}
 </style>
