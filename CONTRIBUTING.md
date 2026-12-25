@@ -38,6 +38,18 @@ new game shows up there automatically once it is pushed here.
    fails the build if a game has no `icon`. Shipping your own
    `dist/favicon.svg` or icon link overrides the generated one.
    Optional field: `iconBg` (icon tile and favicon background colour).
+   The same `game.json` also drives the game's Open Graph card: the
+   builder renders `dist/<slug>/og.png` (1200x630) in the main
+   website's OG layout, with your game's actual page icon as the
+   artwork (the favicon artwork itself, borderless), flat with no
+   glow and no tag pills by default (opt in with `"ogGlow": true`
+   and/or `"ogTags": true` in `game.json`), and injects the
+   `og:`/`twitter:` meta tags into the built page. For a richer
+   card icon, ship `assets/og-icon.svg` (self-contained square SVG,
+   unique element ids, no scripts or external references) and it
+   is used as the artwork instead of the favicon glyph. Shipping
+   your own `dist/og.png` or meta tags overrides the
+   generated ones; missing meta tags are filled in, never duplicated.
    Tags display in Title Case, so write them that way, keeping
    intentional casing like `WebAssembly`.
 
@@ -69,13 +81,16 @@ python3 scripts/build-site.py
 ```
 
 That builds every game and writes the site to `dist/`, including the
-`games.json` manifest and the `/play/` redirect to the listing page.
+`games.json` manifest, each game's favicon and OG card, and the
+`/play/` redirect to the listing page. OG generation needs Node 20+;
+the builder runs `npm ci` for its own tooling dependencies when
+`node_modules/` is missing.
 Check the output before pushing, and run the game's own tests too (for
 Blood games: `blood check` and `blood test` in the game folder).
 Individual games may need their own toolchain; see each game's README.
 
-Never commit build output: `dist/`, `*.wasm`, and `.blood/` are
-gitignored.
+Never commit build output: `dist/`, `node_modules/`, `*.wasm`, and
+`.blood/` are gitignored.
 
 ## Commits and pull requests
 

@@ -25,6 +25,10 @@ and deploys the assembled site to GitHub Pages:
 - `dist/<slug>/index.html` - one built game per folder
 - `dist/<slug>/favicon.svg` - the game's page icon, generated from its
   `game.json` icon unless the game ships its own
+- `dist/<slug>/og.png` - the game's Open Graph card (1200x630), rendered
+  in the main website's OG layout and themed with the game's colours
+  and icon, unless the game ships its own; the builder also injects
+  the `og:`/`twitter:` meta tags into the built page
 
 The listing page is part of the
 [yungsamd17.github.io](https://github.com/yungsamd17/yungsamd17.github.io)
@@ -44,7 +48,13 @@ new game pushed here appears on `/games/` without a website rebuild.
    with `fill` set to `accent`, `accent2`, `bg`, or a `#rrggbb` colour),
    never raw markup. The builder generates the game's `favicon.svg` from
    it and links it in the built page; a game without an `icon` fails the
-   build. A custom `dist/favicon.svg` overrides the generated one.
+   build. A custom `dist/favicon.svg` overrides the generated one. The
+   same metadata generates the game's OG card with its actual page
+   icon as the artwork (borderless, flat, no glow, no tag pills by
+   default; `"ogGlow": true` / `"ogTags": true` in `game.json` opt
+   in) and social meta tags. A high-resolution `assets/og-icon.svg`
+   in the game folder replaces the favicon glyph as card artwork; a
+   custom `dist/og.png` overrides the generated card.
 3. Add `my-game/build.sh` that builds the game into
    `my-game/dist/index.html` as a single self-contained file.
 
@@ -73,7 +83,9 @@ another toolchain in CI would need the workflow updated to install it.
 python3 scripts/build-site.py
 ```
 
-That builds every game and writes the site to `dist/`. Individual games may
+That builds every game and writes the site to `dist/`. OG card
+generation needs Node 20+ (the builder runs `npm ci` for its tooling
+dependencies when `node_modules/` is missing). Individual games may
 need their own toolchain; see each game's README.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add a game and the commit

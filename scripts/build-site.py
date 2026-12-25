@@ -7,6 +7,8 @@ game's build.sh, and assembles dist/:
     dist/games.json          global manifest of every game
     dist/index.html          redirect to the games listing page
     dist/<slug>/index.html   the built game
+    dist/<slug>/favicon.svg  generated from the game's icon
+    dist/<slug>/og.png       themed Open Graph card (1200x630)
 
 The listing page itself lives in the yungsamd17.github.io repo at /games/
 and fetches dist/games.json from https://yungsamd17.github.io/play/games.json
@@ -29,6 +31,21 @@ builder generates dist/<slug>/favicon.svg from the same data and
 injects <link rel="icon"> into the built page, unless the game ships
 its own dist/favicon.svg or its own icon link. A game without an
 "icon" fails the build instead of shipping without a favicon.
+
+Every game also gets an Open Graph card: scripts/og.mjs renders
+dist/<slug>/og.png (1200x630) in the main website's OG layout,
+with the game's actual page icon as the artwork (the favicon
+artwork itself, borderless), flat with no glow and no tag pills
+by default (a game may opt in via "ogGlow": true and/or
+"ogTags": true in game.json), and the builder injects the
+og:/twitter: meta tags into the built page. A game may ship a
+high-resolution assets/og-icon.svg (self-contained square SVG)
+to use as the card artwork instead of the favicon glyph, or its
+own dist/og.png or meta tags; missing tags
+are filled in, present ones are never duplicated. OG generation
+needs Node and the root package.json dependencies (sharp, fontkit,
+Inter); the builder runs `npm ci` itself when node_modules is
+missing, so CI needs no workflow change.
 """
 
 import html
@@ -286,6 +303,117 @@ def ensure_favicon(game, target):
     page.write_text(text)
 
 
+def ensure_meta(game, target):
+    """Inject missing OG/Twitter/description meta into the game page.
+
+    Tags the game already ships are respected; only missing ones are
+    added, so a custom card or copy is never duplicated or overridden.
+    """
+    play_url = f"{PLAY_BASE}/{game['slug']}/"
+    image_url = f"{PLAY_BASE}/{game['slug']}/og.png"
+    title = html.escape(str(game["title"]), quote=True)
+    description = html.escape(str(game["description"]), quote=True)
+    wanted = [
+        ("name", "description", description),
+        ("property", "og:title", title),
+        ("property", "og:description", description),
+        ("property", "og:type", "website"),
+        ("property", "og:url", play_url),
+        ("property", "og:image", image_url),
+        ("property", "og:image:width", "1200"),
+        ("property", "og:image:height", "630"),
+        ("name", "twitter:card", "summary_large_image"),
+        ("name", "twitter:title", title),
+        ("name", "twitter:description", description),
+        ("name", "twitter:image", image_url),
+    ]
+    page = target / "index.html"
+    text = page.read_text()
+    missing = []
+    for attr, key, value in wanted:
+        pattern = rf'<meta[^>]+{attr}=["\']{re.escape(key)}["\']'
+        if not re.search(pattern, text, re.I):
+            missing.append(f'<meta {attr}="{key}" content="{value}">')
+    if not missing:
+        return
+    block = "\n".join(missing)
+    if "</head>" in text:
+        text = text.replace("</head>", block + "\n</head>", 1)
+    elif re.search(r"<head[^>]*>", text, re.I):
+        text = re.sub(r"(<head[^>]*>)", r"\1\n" + block, text, count=1, flags=re.I)
+    else:
+        text = block + "\n" + text
+    page.write_text(text)
+    print(f"   -> dist/{game['slug']}/index.html (+{len(missing)} meta tags)")
+
+
+def ensure_og_deps():
+    """Install OG tooling deps if missing (CI has Node; no workflow step)."""
+    needed = ["sharp", "fontkit", "@fontsource-variable/inter"]
+    if all((ROOT / "node_modules" / name / "package.json").is_file() for name in needed):
+        return
+    if not shutil.which("npm"):
+        sys.exit("OG image generation needs Node.js and npm; install Node 20+ "
+                 "or ship a custom dist/og.png in every game")
+    print("== installing OG tooling dependencies (npm ci)")
+    subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=ROOT, check=True)
+
+
+def generate_og_images(games):
+    """Render dist/<slug>/og.png per game via scripts/og.mjs.
+
+    A game shipping its own dist/og.png keeps it; the rest use the
+    game's actual page icon as artwork: assets/og-icon.svg when the
+    game ships one (high-resolution override), otherwise the favicon
+    artwork generated from the game.json icon. Flat, borderless, no
+    glow and no tag pills unless the game opts in with ogGlow/ogTags.
+    """
+    pending = []
+    for game in games:
+        custom = game["dir"] / "dist" / "og.png"
+        target = DIST / game["slug"] / "og.png"
+        if custom.is_file():
+            shutil.copyfile(custom, target)
+            print(f"   -> dist/{game['slug']}/og.png (custom)")
+        else:
+            og_icon = game["dir"] / "assets" / "og-icon.svg"
+            og_icon_svg = None
+            if og_icon.is_file():
+                og_icon_svg = og_icon.read_text()
+                if "<svg" not in og_icon_svg or "viewBox" not in og_icon_svg \
+                        or "<script" in og_icon_svg.lower() \
+                        or re.search(r'(?:href|src)\s*=\s*["\']https?://', og_icon_svg):
+                    sys.exit(f"{game['slug']}: assets/og-icon.svg must be a "
+                             "self-contained SVG with a viewBox, no scripts "
+                             "or external references")
+                print(f"   -> dist/{game['slug']}/og.png artwork: assets/og-icon.svg")
+            pending.append({
+                "slug": game["slug"],
+                "title": game["title"],
+                "description": game["description"],
+                "tags": [title_case_tag(t) for t in game["tags"]],
+                "glow": game.get("ogGlow") is True,
+                "showTags": game.get("ogTags") is True,
+                "accent": game["accent"],
+                "accent2": game["accent2"],
+                "iconBg": game.get("iconBg"),
+                "icon": game["icon"],
+                "ogIconSvg": og_icon_svg,
+                "output": str(target),
+            })
+    if not pending:
+        return
+    if not shutil.which("node"):
+        sys.exit("OG image generation needs Node.js; install Node 20+ "
+                 "or ship a custom dist/og.png in every game")
+    ensure_og_deps()
+    print(f"== generating OG images for {len(pending)} game(s)")
+    subprocess.run(
+        ["node", str(ROOT / "scripts" / "og.mjs")],
+        input=json.dumps(pending), text=True, cwd=ROOT, check=True,
+    )
+
+
 def load_games():
     games = []
     for meta_path in sorted(ROOT.glob("*/game.json")):
@@ -319,6 +447,7 @@ def build_game(game):
     shutil.copyfile(built, target / "index.html")
     print(f"   -> dist/{game['slug']}/index.html ({built.stat().st_size} bytes)")
     ensure_favicon(game, target)
+    ensure_meta(game, target)
 
 
 def title_case_tag(tag):
@@ -358,6 +487,7 @@ def main():
     DIST.mkdir(parents=True)
     for game in games:
         build_game(game)
+    generate_og_images(games)
     (DIST / "games.json").write_text(json.dumps(manifest(games), indent=2) + "\n")
     (DIST / "index.html").write_text(REDIRECT)
     print(f"== manifest: dist/games.json ({len(games)} game(s)), redirect dist/index.html")

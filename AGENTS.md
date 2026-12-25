@@ -5,7 +5,7 @@
 ## Repo layout
 
 - One folder per game at the repo root, for example `transfusion/`. A game folder holds `game.json` (metadata), `build.sh` (build entry point), the game source, and its own README.
-- `scripts/build-site.py` discovers every `*/game.json`, runs each game's `build.sh`, and assembles `dist/`: one `dist/<slug>/index.html` per game, the global manifest `dist/games.json`, and `dist/index.html`, a redirect to the listing page.
+- `scripts/build-site.py` discovers every `*/game.json`, runs each game's `build.sh`, and assembles `dist/`: one `dist/<slug>/index.html` per game with its generated `favicon.svg` and themed `og.png`, the global manifest `dist/games.json`, and `dist/index.html`, a redirect to the listing page.
 - The listing page at [yungsamd17.github.io/games](https://yungsamd17.github.io/games/) is a real page in the [yungsamd17.github.io](https://github.com/yungsamd17/yungsamd17.github.io) website repo. It fetches [games.json](https://yungsamd17.github.io/play/games.json) at runtime. Do not rebuild a listing page, homepage, or copy of the website's design system in this repo; `/play/` only redirects to `/games/`.
 - `.github/workflows/deploy.yml` builds and deploys to GitHub Pages (source: GitHub Actions) on push to `main`. CI installs clang, lld, and pinned Blood 0.0.22 unconditionally; that is harmless for non-Blood games. A game needing another toolchain in CI needs the workflow updated to install it.
 - Workflow file changes go through the GitHub web editor: the GitHub App used for pushes from here has no Workflows permission and cannot edit `.github/workflows/`.
@@ -16,6 +16,7 @@
 - `game.json` fields: `slug`, `title`, `description`, `accent`, `accent2`, `icon`, and `tags`, plus optional `iconBg`. The `icon` is required: every game must have a page icon (favicon). The manifest entry in `games.json` is generated from this, adding `playUrl` and `sourceUrl`; never edit the generated manifest by hand.
 - Tags display in Title Case, for example `Arena Survivor`. Write them that way, keeping intentional casing like `WebAssembly`; the builder normalizes all-lowercase words.
 - The `icon` is structured SVG data (a `viewBox` plus `path`/`circle` shapes with `fill` set to `accent`, `accent2`, `bg`, or a `#rrggbb` colour), never raw markup. The listing page renders only those allowlisted shapes. The builder generates `dist/<slug>/favicon.svg` from the icon and injects `<link rel="icon">` into the built page, and fails the build if a game has no `icon`. A game may ship its own `dist/favicon.svg` or its own icon link instead; the generated favicon is only the default.
+- Every game gets an Open Graph card automatically: `scripts/og.mjs` renders `dist/<slug>/og.png` (1200x630) in the main website's OG layout (breadcrumb, hostname, artwork left, Inter title/subtitle right), with the game's actual page icon as the artwork (the favicon artwork itself, borderless), flat with no glow and no tag pills by default (opt in per game with `"ogGlow": true` and/or `"ogTags": true` in `game.json`), and the builder injects the `og:`/`twitter:` meta tags into the built page. A game may ship a high-resolution `assets/og-icon.svg` (self-contained square SVG, unique element ids, no scripts or external references) as the card artwork instead of the favicon glyph, or its own `dist/og.png` or meta tags; missing tags are filled in, present ones are never duplicated. OG generation needs Node 20+ and the root `package.json` dependencies (sharp, fontkit, Inter); the builder runs `npm ci` itself when `node_modules/` is missing, so CI needs no workflow change for it.
 - Push to `main` and the game is playable at `yungsamd17.github.io/play/<slug>/` and listed on `/games/` automatically, with no website rebuild.
 
 ## Work locally
@@ -23,7 +24,7 @@
 - Run `python3 scripts/build-site.py` to build every game and write the site to `dist/`. Verify the output: `dist/games.json` is valid, each `dist/<slug>/index.html` exists, and `dist/index.html` is the redirect.
 - Run each game's own tests before pushing. Blood games: `blood check` and `blood test` in the game folder (see the game's own `AGENTS.md` if it has one).
 - Prefer local builds and tests to conserve GitHub Actions minutes. Every push to `main` builds and deploys via `.github/workflows/deploy.yml`.
-- Keep `dist/`, `*.wasm`, `.blood/`, and secrets out of commits; `.gitignore` already covers the build output.
+- Keep `dist/`, `node_modules/`, `*.wasm`, `.blood/`, and secrets out of commits; `.gitignore` already covers the build output.
 
 ## Game care
 
