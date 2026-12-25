@@ -1305,31 +1305,51 @@ fn draw_big_button(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, bw: f32, bh: 
 
 fn draw_mute(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     // Center is fixed by sim mute_center (hitbox); draw a compact chip there.
+    // Speaker glyph is centered as one unit: body + cone on the left,
+    // sound arcs (or a red X when muted) on the right.
     let u = ui_u(w, h)
     let mcf = mute_center(w.to_f32(), h.to_f32())
     let mc = Rect { x: mcf.x / u, y: mcf.y / u, w: mcf.w / u, h: mcf.h / u }
+    let muted = st[S_MUTED] > 0.5
     ui_circle(mut fb, w, h, mc.x, mc.y + 3.0, 20.0, 0x000000, 110)
     ui_circle(mut fb, w, h, mc.x, mc.y, 20.0, 0x24102C, 235)
-    ui_ring(mut fb, w, h, mc.x, mc.y, 20.0, 2.2, 0x8E5A7E, 255)
-    ui_rect_f(mut fb, w, h, mc.x - 10.0, mc.y - 4.0, 6.0, 8.0, 0xF5EBDD, 255)
+    ui_ring(mut fb, w, h, mc.x, mc.y, 20.0, 2.2, if muted { 0x6E445F } else { 0x8E5A7E }, 255)
+    let body: u32 = if muted { 0x9A8296 } else { 0xF5EBDD }
+    // Speaker body: small rounded block, vertically centered.
+    ui_rrect(mut fb, w, h, mc.x - 12.0, mc.y - 4.5, 5.5, 9.0, 1.8, body, 255)
+    // Cone: trapezoid flaring from the body to a flat right edge.
     ui_tri(mut fb, w, h,
-        Pt { x: mc.x - 5.0, y: mc.y },
-        Pt { x: mc.x + 2.0, y: mc.y - 9.0 },
-        Pt { x: mc.x + 2.0, y: mc.y + 9.0 },
-        0xF5EBDD, 255)
-    if st[S_MUTED] > 0.5 {
-        ui_line(mut fb, w, h, Pt { x: mc.x + 5.0, y: mc.y - 6.0 }, Pt { x: mc.x + 13.0, y: mc.y + 6.0 }, 3.2, 0xFF5A6E, 255)
-        ui_line(mut fb, w, h, Pt { x: mc.x + 13.0, y: mc.y - 6.0 }, Pt { x: mc.x + 5.0, y: mc.y + 6.0 }, 3.2, 0xFF5A6E, 255)
+        Pt { x: mc.x - 7.5, y: mc.y - 4.5 },
+        Pt { x: mc.x - 0.5, y: mc.y - 9.5 },
+        Pt { x: mc.x - 0.5, y: mc.y + 9.5 },
+        body, 255)
+    ui_tri(mut fb, w, h,
+        Pt { x: mc.x - 7.5, y: mc.y - 4.5 },
+        Pt { x: mc.x - 0.5, y: mc.y + 9.5 },
+        Pt { x: mc.x - 7.5, y: mc.y + 4.5 },
+        body, 255)
+    // Cover the seam between the two cone triangles.
+    ui_line(mut fb, w, h, Pt { x: mc.x - 7.5, y: mc.y - 4.5 }, Pt { x: mc.x - 0.5, y: mc.y + 9.5 }, 2.0, body, 255)
+    if muted {
+        // Clear red X where the arcs would be.
+        ui_line(mut fb, w, h, Pt { x: mc.x + 4.0, y: mc.y - 5.5 }, Pt { x: mc.x + 13.0, y: mc.y + 5.5 }, 3.4, 0xFF5A6E, 255)
+        ui_line(mut fb, w, h, Pt { x: mc.x + 13.0, y: mc.y - 5.5 }, Pt { x: mc.x + 4.0, y: mc.y + 5.5 }, 3.4, 0xFF5A6E, 255)
     } else {
-        let i: u64 = 0
-        while i < 6 {
-            let a0 = -0.85 + i.to_f32() * 0.2833333
-            let a1 = a0 + 0.2833333
-            ui_line(mut fb, w, h,
-                Pt { x: mc.x + 3.0 + cosf(a0) * 8.0, y: mc.y + sinf(a0) * 8.0 },
-                Pt { x: mc.x + 3.0 + cosf(a1) * 8.0, y: mc.y + sinf(a1) * 8.0 },
-                2.6, 0xFFC53D, 255)
-            i += 1
+        // Two sound arcs, small then large, opening to the right.
+        let ring_i: u64 = 0
+        while ring_i < 2 {
+            let r = if ring_i == 0 { 5.5 } else { 10.0 }
+            let i: u64 = 0
+            while i < 8 {
+                let a0 = -0.92 + i.to_f32() * 0.23
+                let a1 = a0 + 0.23
+                ui_line(mut fb, w, h,
+                    Pt { x: mc.x + 0.5 + cosf(a0) * r, y: mc.y + sinf(a0) * r },
+                    Pt { x: mc.x + 0.5 + cosf(a1) * r, y: mc.y + sinf(a1) * r },
+                    2.7, 0xFFC53D, 255)
+                i += 1
+            }
+            ring_i += 1
         }
     }
 }

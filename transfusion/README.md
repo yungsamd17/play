@@ -26,7 +26,7 @@ fastest win persist in `localStorage` (`transfusion_best_time`,
 ## Controls
 
 - Touch: drag anywhere for a floating joystick; speed follows drag
-  distance. Tap a card to choose an upgrade. Tap the speaker icon to mute.
+  distance. Tap a card to choose an upgrade. Tap the speaker icon to mute. Tap the fullscreen icon below it (or press F) for fullscreen.
 - Keyboard: WASD or arrow keys move, 1/2/3 pick an upgrade card, Enter
   starts/restarts.
 
