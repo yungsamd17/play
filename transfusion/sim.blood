@@ -973,8 +973,9 @@ pub fn win_button_rect(i: u64, vw: f32, vh: f32, ins: Insets) -> Rect {
 }
 
 // Pause overlay layout, shared by tap handling and rendering. The
-// mute / fullscreen / pause chips live in the shell, top-right in
-// the pause menu, clear of the centered panel.
+// mute / fullscreen chips live in the shell, top-right in the pause
+// menu, clear of the centered panel; the HUD hides behind the
+// overlay so the chips never sit on its panel border.
 pub fn pause_panel_rect(vw: f32, vh: f32, ins: Insets) -> Rect {
     let u = ui_scale(vw, vh)
     let rg = layout_region(vw, vh, ins)

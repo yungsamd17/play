@@ -2093,7 +2093,11 @@ pub fn render(mut fb: [u8], st: [f32], w: i64, h: i64) {
     if st[S_PHASE] == PHASE_PLAY || st[S_PHASE] == PHASE_TITLE {
         draw_vignette(mut fb, w, h, st)
     }
-    if st[S_PHASE] == PHASE_PLAY {
+    // HUD hides behind the pause overlay: the panel already shows
+    // time/kills/level, and the shell mute/fullscreen chips float
+    // top-right in the pause menu, so no chip sits on the HUD
+    // panel's border. The frozen arena dims under draw_pause().
+    if st[S_PHASE] == PHASE_PLAY && st[S_PAUSED] <= 0.5 {
         draw_hud(mut fb, w, h, st)
         // Floating joystick.
         if st[S_JOY_ON] > 0.5 && st[S_PHASE] == PHASE_PLAY {
