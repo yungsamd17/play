@@ -139,8 +139,8 @@ p a:hover, p a:active {{ border-color: var(--item); }}
   background: transparent;
   color: var(--item);
 }}
-.button-secondary:hover:not(:disabled) {{ color: var(--hi); border-color: var(--mid); }}
-.button-secondary:disabled {{ color: var(--mid); cursor: default; }}
+.button-secondary:hover {{ color: var(--hi); border-color: var(--mid); }}
+.button-secondary[hidden] {{ display: none; }}
 .button:focus-visible, a:focus-visible {{
   outline: 2px solid var(--accent);
   outline-offset: 3px;
@@ -186,7 +186,7 @@ p a:hover, p a:active {{ border-color: var(--item); }}
   cancel.addEventListener("click", function () {{
     clearInterval(timer);
     status.textContent = "Redirect cancelled.";
-    cancel.disabled = true;
+    cancel.hidden = true;
   }});
 }})();
 </script>
