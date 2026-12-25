@@ -1,0 +1,60 @@
+name: Deploy games to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang and wasm-ld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-0.0.22-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Blood 0.0.22
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+            sh install.sh --version 0.0.22
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Build site
+        run: python3 scripts/build-site.py
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
