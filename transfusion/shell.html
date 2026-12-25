@@ -33,8 +33,9 @@
   }
   /* Shell chips, same size and right edge, visibility per screen:
      gameplay/level-up show pause only (inside the HUD panel's
-     top-right), pause menu shows mute + fullscreen + pause, title
-     and game-over/victory show mute + fullscreen. */
+     top-right); pause menu, title, and game-over/victory show
+     mute + fullscreen (the pause menu's Continue button resumes,
+     so no resume chip there). */
   #chips {
     position: fixed; z-index: 5; display: flex; flex-direction: column;
   }
@@ -57,9 +58,6 @@
   #fs.is-full .icon-enter { display: none; }
   #fs.is-full .icon-exit { display: block; }
   #pause { display: none; }
-  #pause .icon-play { display: none; }
-  #pause.is-paused .icon-pause { display: none; }
-  #pause.is-paused .icon-play { display: block; }
   #msg {
     position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
     color: #ff8fa3; font: 600 16px system-ui, sans-serif; letter-spacing: .12em;
@@ -81,7 +79,6 @@
 </button>
 <button id="pause" class="chip" type="button" aria-label="Pause game" title="Pause (Esc)">
   <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.4" y="5" width="4" height="14" rx="1.6" fill="#f5ebdd"/><rect x="13.6" y="5" width="4" height="14" rx="1.6" fill="#f5ebdd"/></svg>
-  <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6c0 .9 1 1.5 1.8 1L20 13a1.15 1.15 0 0 0 0-2L9.8 4.2C9 3.7 8 4.3 8 5.2z" fill="#ffc53d"/></svg>
 </button>
 </div>
 <div id="msg">LOADING TRANSFUSION</div>
@@ -156,8 +153,9 @@ window.addEventListener("orientationchange", () => setTimeout(resize, 60));
 // Visibility per screen, so dialogs stay centered with no reserved
 // gutter: gameplay and level-up show the pause chip only, seated
 // inside the HUD panel's top-right (same spot in the level-up
-// header); the pause menu shows all three as a top-right column;
-// title and game-over/victory show mute + fullscreen. Keyboard
+// header); the pause menu, title, and game-over/victory show
+// mute + fullscreen as a top-right column (Continue resumes, so
+// no resume chip on the pause menu). Keyboard
 // M / F / Esc / P work regardless of chip visibility. Chips sit
 // inside the safe area; Blood gets the raw safe-area insets and
 // centers its UI within them.
@@ -204,7 +202,7 @@ function positionChips() {
   }
   muteBtn.style.display = chipMode === "play" ? "none" : "flex";
   fsBtn.style.display = chipMode !== "play" && fsSupported ? "flex" : "none";
-  pauseBtn.style.display = chipMode === "menu" ? "none" : "flex";
+  pauseBtn.style.display = chipMode === "play" ? "flex" : "none";
   const pxX = fw / window.innerWidth;
   const pxY = fh / window.innerHeight;
   const cap = (v) => Math.max(0, Math.min(65535, Math.round(v)));
@@ -482,10 +480,6 @@ async function boot() {
     const phaseNow = ret & 3;
     const pausedNow = exports_.game_info(statePtr, STATE_FLOATS, 33) !== 0;
     updateChipMode(phaseNow, pausedNow);
-    if (pauseBtn.classList.contains("is-paused") !== pausedNow) {
-      pauseBtn.classList.toggle("is-paused", pausedNow);
-      pauseBtn.setAttribute("aria-label", pausedNow ? "Continue game" : "Pause game");
-    }
     const btNow = exports_.game_info(statePtr, STATE_FLOATS, 31) >>> 0;
     const bkNow = exports_.game_info(statePtr, STATE_FLOATS, 32) >>> 0;
     if (btNow > bestTime || bkNow > bestKills) {

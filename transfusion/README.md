@@ -28,9 +28,9 @@ fastest win persist in `localStorage` (`transfusion_best_time`,
 - Touch/mouse: drag anywhere for a floating joystick; speed follows
   drag distance. Tap or click a card to choose an upgrade; mouse hover
   moves the menu selection. During a run and on the level-up screen
-  only the pause chip shows (inside the HUD panel); the pause menu
-  shows mute, fullscreen, and pause chips, and the title and
-  game-over/victory screens show mute and fullscreen. The pause menu
+  only the pause chip shows (inside the HUD panel); the pause menu,
+  title, and game-over/victory screens show mute and fullscreen
+  chips. The pause menu
   offers Continue and Main Menu.
 - Keyboard: WASD or arrow keys move (diagonals normalized). On menus,
   arrows/WASD move the gold selection and Enter or Space confirms:
