@@ -1,0 +1,7 @@
+Package {
+    name: "transfusion"
+    version: "0.1.0"
+    entry: "transfusion.main"
+    toolchain: "0.0.22"
+    ffi: Ffi { symbols: ["game_frame", "game_info"] }
+}

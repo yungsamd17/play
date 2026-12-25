@@ -1,0 +1,7 @@
+dist/
+**/dist/
+*.wasm
+.blood/
+**/.blood/
+__pycache__/
+.DS_Store

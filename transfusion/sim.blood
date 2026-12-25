@@ -1,0 +1,1781 @@
+namespace transfusion
+
+// Transfusion simulation. All game logic lives in Blood; the HTML shell
+// only copies the pixel buffer to a canvas and forwards input.
+// Persistent state is a flat [f32] buffer owned by the shell (Blood has no
+// mutable globals), laid out by the S_* / *_BASE constants below.
+
+pub const STATE_LEN: u64 = 8192
+pub const ARENA_R: f32 = 900.0
+pub const PLAYER_R: f32 = 19.0
+
+pub const S_MAGIC: u64 = 0
+pub const S_PHASE: u64 = 1
+pub const S_PTIME: u64 = 2
+pub const S_TIME: u64 = 3
+pub const S_KILLS: u64 = 4
+pub const S_LEVEL: u64 = 5
+pub const S_XP: u64 = 6
+pub const S_XPNEXT: u64 = 7
+pub const S_HP: u64 = 8
+pub const S_MAXHP: u64 = 9
+pub const S_PX: u64 = 10
+pub const S_PY: u64 = 11
+pub const S_PVX: u64 = 12
+pub const S_PVY: u64 = 13
+pub const S_FACE: u64 = 14
+pub const S_SPEED: u64 = 15
+pub const S_DMGMUL: u64 = 16
+pub const S_MAGNET: u64 = 17
+pub const S_BOLT_LVL: u64 = 18
+pub const S_BOLT_T: u64 = 19
+pub const S_ORBIT_LVL: u64 = 20
+pub const S_ORBIT_A: u64 = 21
+pub const S_NOVA_LVL: u64 = 22
+pub const S_NOVA_T: u64 = 23
+pub const S_NOVA_R: u64 = 24
+pub const S_NOVA_ON: u64 = 25
+pub const S_NOVA_ID: u64 = 26
+pub const S_SPAWN_T: u64 = 27
+pub const S_RNG: u64 = 28
+pub const S_SEED: u64 = 29
+pub const S_SHAKE: u64 = 30
+pub const S_HURT_T: u64 = 31
+pub const S_IFRAME: u64 = 32
+pub const S_FLASH: u64 = 33
+pub const S_PULSE: u64 = 34
+pub const S_MUTED: u64 = 35
+pub const S_BEST_T: u64 = 36
+pub const S_BEST_K: u64 = 37
+pub const S_CHOICE0: u64 = 38
+pub const S_CHOICE1: u64 = 39
+pub const S_CHOICE2: u64 = 40
+pub const S_PENDING: u64 = 41
+pub const S_JOY_ON: u64 = 42
+pub const S_JOY_X: u64 = 43
+pub const S_JOY_Y: u64 = 44
+pub const S_JOY_BX: u64 = 45
+pub const S_JOY_BY: u64 = 46
+pub const S_VW: u64 = 47
+pub const S_VH: u64 = 48
+pub const S_CAMX: u64 = 49
+pub const S_CAMY: u64 = 50
+pub const S_COMBO: u64 = 51
+pub const S_COMBO_T: u64 = 52
+pub const S_OVER_T: u64 = 53
+pub const S_STARTS: u64 = 54
+pub const S_MOVE: u64 = 55
+pub const S_SQUASH: u64 = 56
+pub const S_P_HEAD: u64 = 57
+pub const S_G_HEAD: u64 = 58
+pub const S_E_HEAD: u64 = 59
+pub const S_PR_HEAD: u64 = 60
+pub const S_F_HEAD: u64 = 61
+pub const S_AMBIENT_T: u64 = 62
+pub const S_NOVA_DMG: u64 = 63
+pub const S_BOSS_MODE: u64 = 64
+pub const S_BOSS_T: u64 = 65
+pub const S_BOSS_DX: u64 = 66
+pub const S_BOSS_DY: u64 = 67
+pub const S_BOSS_SUMMON_T: u64 = 68
+pub const S_BOSS_CHARGE_T: u64 = 69
+pub const S_BANNER_T: u64 = 70
+pub const S_BANNER_KIND: u64 = 71
+pub const S_ENDLESS: u64 = 72
+pub const S_WIN: u64 = 73
+pub const S_BOSS_SPAWNED: u64 = 74
+pub const S_BOSS_FLOAT_T: u64 = 76
+pub const S_BOSS_FLOAT_ACC: u64 = 77
+pub const S_METER: u64 = 78
+pub const S_BEST_WIN_T: u64 = 79
+pub const S_WINS: u64 = 80
+
+// Boss summoning meter: fills from kills (tanks worth much more) plus a
+// little from XP gems collected. No clock trigger, so aggressive play
+// summons MOTHER CELL early and cautious play late. This is a counter on
+// top of the approved economy; XP/spawn/damage values are untouched.
+pub const METER_THRESHOLD: f32 = 7500.0
+pub const BOSS_KIND: f32 = 3.0
+// Boss modes
+pub const BOSS_CHASE: f32 = 0.0
+pub const BOSS_TELEGRAPH: f32 = 1.0
+pub const BOSS_CHARGE: f32 = 2.0
+pub const BOSS_RECOVER: f32 = 3.0
+pub const BOSS_ENTRANCE: f32 = 4.0
+pub const BOSS_SUMMON: f32 = 5.0
+
+// Enemies: alive, x, y, kx, ky, hp, maxhp, type, flash, spawn, orbit_cd, nova_id, wobble, speed_mul
+pub const E_BASE: u64 = 256
+pub const E_COUNT: u64 = 96
+pub const E_STRIDE: u64 = 14
+// Projectiles: alive, x, y, vx, vy, dmg, life, kind
+pub const PR_BASE: u64 = 1792
+pub const PR_COUNT: u64 = 64
+pub const PR_STRIDE: u64 = 8
+// Gems: alive, x, y, vx, vy, value, kind (0 xp, 1 heart), age
+pub const G_BASE: u64 = 2304
+pub const G_COUNT: u64 = 240
+pub const G_STRIDE: u64 = 8
+// Particles: alive, x, y, vx, vy, life, maxlife, size, color_idx, drag
+pub const P_BASE: u64 = 4224
+pub const P_COUNT: u64 = 280
+pub const P_STRIDE: u64 = 10
+// Floaters: alive, x, y, life, value, kind
+pub const F_BASE: u64 = 7168
+pub const F_COUNT: u64 = 28
+pub const F_STRIDE: u64 = 6
+
+pub const IN_LEFT: u32 = 1
+pub const IN_RIGHT: u32 = 2
+pub const IN_UP: u32 = 4
+pub const IN_DOWN: u32 = 8
+pub const IN_C1: u32 = 16
+pub const IN_C2: u32 = 32
+pub const IN_C3: u32 = 64
+
+pub const PHASE_TITLE: f32 = 0.0
+pub const PHASE_PLAY: f32 = 1.0
+pub const PHASE_LEVEL: f32 = 2.0
+pub const PHASE_OVER: f32 = 3.0
+
+pub const PULSE_SHOOT: f32 = 8.0
+pub const PULSE_PICKUP: f32 = 16.0
+pub const PULSE_HURT: f32 = 32.0
+pub const PULSE_LEVEL: f32 = 64.0
+pub const PULSE_NOVA: f32 = 128.0
+pub const PULSE_DEATH: f32 = 256.0
+pub const PULSE_HEAL: f32 = 512.0
+pub const PULSE_BOSS: f32 = 1024.0
+pub const PULSE_WIN: f32 = 2048.0
+
+// Upgrade ids
+pub const UP_BOLT: f32 = 0.0
+pub const UP_ORBIT: f32 = 1.0
+pub const UP_NOVA: f32 = 2.0
+pub const UP_SPEED: f32 = 3.0
+pub const UP_VITALITY: f32 = 4.0
+pub const UP_MAGNET: f32 = 5.0
+pub const UP_DAMAGE: f32 = 6.0
+pub const UP_HEAL: f32 = 7.0
+
+// ---------- small math ----------
+
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn absf(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+pub fn minf(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn maxf(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+pub fn floorf(x: f32) -> f32 {
+    let t = x.to_i64().to_f32()
+    if x < 0.0 && t != x { t - 1.0 } else { t }
+}
+
+pub fn sqrtf(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0
+    }
+    let g = if x > 1.0 { x * 0.5 } else { 1.0 }
+    let i: u64 = 0
+    while i < 20 {
+        g = (g + x / g) * 0.5
+        i += 1
+    }
+    g
+}
+
+pub fn sinf(x0: f32) -> f32 {
+    let x = x0 - 6.2831855 * floorf(x0 / 6.2831855 + 0.5)
+    let x2 = x * x
+    x * (1.0 + x2 * (-0.16666667 + x2 * (0.008333333 + x2 * (-0.0001984127 + x2 * 0.000002755732))))
+}
+
+pub fn cosf(x: f32) -> f32 {
+    sinf(x + 1.5707963)
+}
+
+pub fn atanf(x: f32) -> f32 {
+    let ax = absf(x)
+    let a = if ax > 1.0 {
+        1.5707963 - atan_pos(1.0 / ax)
+    } else {
+        atan_pos(ax)
+    }
+    if x < 0.0 { -a } else { a }
+}
+
+fn atan_pos(x: f32) -> f32 {
+    if x > 0.5 {
+        0.7853982 + atan_small((x - 1.0) / (1.0 + x))
+    } else {
+        atan_small(x)
+    }
+}
+
+fn atan_small(x: f32) -> f32 {
+    let x2 = x * x
+    x * (1.0 + x2 * (-0.33333334 + x2 * (0.2 + x2 * (-0.14285715 + x2 * 0.11111111))))
+}
+
+pub fn atan2f(y: f32, x: f32) -> f32 {
+    if x > 0.0 {
+        atanf(y / x)
+    } else if x < 0.0 {
+        if y >= 0.0 { atanf(y / x) + 3.1415927 } else { atanf(y / x) - 3.1415927 }
+    } else if y > 0.0 {
+        1.5707963
+    } else if y < 0.0 {
+        -1.5707963
+    } else {
+        0.0
+    }
+}
+
+@overflow(wrap)
+pub fn hash64(seed: u64) -> u64 {
+    let n = seed + 0x9E3779B97F4A7C15
+    n = (n ^ (n >> 30)) * 0xBF58476D1CE4E5B9
+    n = (n ^ (n >> 27)) * 0x94D049BB133111EB
+    n ^ (n >> 31)
+}
+
+pub fn hash01(n: u64) -> f32 {
+    (hash64(n) >> 40).to_f32() / 16777216.0
+}
+
+fn rng01(mut st: [f32]) -> f32 {
+    st[S_RNG] += 1.0
+    hash01(st[S_SEED].to_u64() * 1000003 + st[S_RNG].to_u64() * 97 + 777)
+}
+
+fn pulse(mut st: [f32], bit: f32) {
+    let cur = st[S_PULSE].to_u64()
+    let b = bit.to_u64()
+    if (cur & b) == 0 {
+        st[S_PULSE] = (cur + b).to_f32()
+    }
+}
+
+// ---------- tuning (pure, tested) ----------
+
+pub fn xp_for_level(level: f32) -> f32 {
+    let l = maxf(1.0, level)
+    4.0 + (l - 1.0) * 3.5 + (l - 1.0) * (l - 1.0) * 0.5
+}
+
+pub fn spawn_interval(t: f32) -> f32 {
+    clampf(0.95 - t * 0.0038, 0.24, 0.95)
+}
+
+pub fn spawn_batch(t: f32) -> f32 {
+    minf(4.0, 1.0 + floorf(t / 55.0))
+}
+
+pub fn hp_scale(t: f32) -> f32 {
+    let late = maxf(0.0, t - 150.0) / 120.0
+    1.0 + t / 100.0 + late * late * 0.8
+}
+
+// Boss HP scales with player level at summon time, so an early speedrun
+// summon is a fair fight and a late summon is not a 10-second melt.
+pub fn boss_hp(level: f32) -> f32 {
+    24000.0 + level * 1800.0
+}
+
+pub fn meter_for_kill(kind: f32) -> f32 {
+    if kind > 1.5 && kind < 2.5 { 12.0 } else { 1.0 }
+}
+
+pub fn meter_for_gem(value: f32) -> f32 {
+    value * 0.1
+}
+
+pub fn enemy_base_hp(kind: f32) -> f32 {
+    if kind < 0.5 { 20.0 } else if kind < 1.5 { 12.0 } else if kind < 2.5 { 140.0 } else { boss_hp(32.0) }
+}
+
+pub fn enemy_hp(kind: f32, t: f32) -> f32 {
+    enemy_base_hp(kind) * hp_scale(t)
+}
+
+pub fn enemy_radius(kind: f32) -> f32 {
+    if kind < 0.5 { 16.0 } else if kind < 1.5 { 11.0 } else if kind < 2.5 { 30.0 } else { 86.0 }
+}
+
+pub fn enemy_speed(kind: f32, t: f32) -> f32 {
+    let grow = minf(26.0, t * 0.09)
+    if kind < 0.5 { 78.0 + grow } else if kind < 1.5 { 134.0 + grow * 0.7 } else if kind < 2.5 { 46.0 + grow * 0.45 } else { 62.0 }
+}
+
+pub fn contact_damage(kind: f32) -> f32 {
+    if kind < 0.5 { 7.0 } else if kind < 1.5 { 6.0 } else if kind < 2.5 { 15.0 } else { 24.0 }
+}
+
+pub fn bolt_damage(level: f32, dmg_mul: f32) -> f32 {
+    (18.0 + 6.0 * maxf(0.0, level - 1.0)) * dmg_mul
+}
+
+pub fn bolt_interval(level: f32) -> f32 {
+    maxf(0.2, 0.52 - 0.045 * maxf(0.0, level - 1.0))
+}
+
+pub fn bolt_count(level: f32) -> f32 {
+    minf(4.0, 1.0 + floorf(maxf(0.0, level - 1.0) / 2.0))
+}
+
+pub fn orbit_damage(level: f32, dmg_mul: f32) -> f32 {
+    (15.0 + 7.0 * maxf(0.0, level - 1.0)) * dmg_mul
+}
+
+pub fn orbit_blades(level: f32) -> f32 {
+    if level < 0.5 { 0.0 } else { minf(6.0, 1.0 + level) }
+}
+
+pub fn nova_damage(level: f32, dmg_mul: f32) -> f32 {
+    (26.0 + 16.0 * maxf(0.0, level - 1.0)) * dmg_mul
+}
+
+pub fn nova_period(level: f32) -> f32 {
+    maxf(2.4, 4.4 - 0.35 * maxf(0.0, level - 1.0))
+}
+
+pub fn magnet_accel(dist: f32, radius: f32) -> f32 {
+    if dist >= radius {
+        0.0
+    } else {
+        1400.0 * (1.0 - dist / radius) + 500.0
+    }
+}
+
+pub fn view_scale(vw: f32, vh: f32) -> f32 {
+    minf(vw, vh) / 430.0
+}
+
+// ---------- entity helpers ----------
+
+fn e_idx(i: u64) -> u64 { E_BASE + i * E_STRIDE }
+fn pr_idx(i: u64) -> u64 { PR_BASE + i * PR_STRIDE }
+fn g_idx(i: u64) -> u64 { G_BASE + i * G_STRIDE }
+fn p_idx(i: u64) -> u64 { P_BASE + i * P_STRIDE }
+fn f_idx(i: u64) -> u64 { F_BASE + i * F_STRIDE }
+
+fn alive_enemies(st: [f32]) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < E_COUNT {
+        if st[e_idx(i)] > 0.5 { n += 1 }
+        i += 1
+    }
+    n
+}
+
+pub fn boss_index(st: [f32]) -> i64 {
+    let i: u64 = 0
+    while i < E_COUNT {
+        let b = e_idx(i)
+        if st[b] > 0.5 && st[b + 7] > 2.5 {
+            return i.to_i64()
+        }
+        i += 1
+    }
+    -1
+}
+
+fn spawn_particle(mut st: [f32], x: f32, y: f32, vx: f32, vy: f32, life: f32, size: f32, color_idx: f32) {
+    let head = st[S_P_HEAD].to_u64() % P_COUNT
+    st[S_P_HEAD] = ((head + 1) % P_COUNT).to_f32()
+    let b = p_idx(head)
+    st[b] = 1.0
+    st[b + 1] = x
+    st[b + 2] = y
+    st[b + 3] = vx
+    st[b + 4] = vy
+    st[b + 5] = life
+    st[b + 6] = life
+    st[b + 7] = size
+    st[b + 8] = color_idx
+    st[b + 9] = 2.6
+}
+
+fn burst(mut st: [f32], x: f32, y: f32, count: u64, speed: f32, size: f32, color_idx: f32, life: f32) {
+    let i: u64 = 0
+    while i < count {
+        let a = rng01(mut st) * 6.2831855
+        let sp = speed * (0.25 + rng01(mut st) * 0.95)
+        spawn_particle(mut st, x, y, cosf(a) * sp, sinf(a) * sp, life * (0.5 + rng01(mut st) * 0.8), size * (0.6 + rng01(mut st) * 0.9), color_idx)
+        i += 1
+    }
+}
+
+fn spawn_floater(mut st: [f32], x: f32, y: f32, value: f32, kind: f32) {
+    let head = st[S_F_HEAD].to_u64() % F_COUNT
+    st[S_F_HEAD] = ((head + 1) % F_COUNT).to_f32()
+    let b = f_idx(head)
+    st[b] = 1.0
+    st[b + 1] = x
+    st[b + 2] = y
+    st[b + 3] = 0.85
+    st[b + 4] = value
+    st[b + 5] = kind
+}
+
+fn drop_gem(mut st: [f32], x: f32, y: f32, value: f32, kind: f32) {
+    let head = st[S_G_HEAD].to_u64() % G_COUNT
+    st[S_G_HEAD] = ((head + 1) % G_COUNT).to_f32()
+    let b = g_idx(head)
+    let a = rng01(mut st) * 6.2831855
+    let sp = 26.0 + rng01(mut st) * 55.0
+    st[b] = 1.0
+    st[b + 1] = x
+    st[b + 2] = y
+    st[b + 3] = cosf(a) * sp
+    st[b + 4] = sinf(a) * sp
+    st[b + 5] = value
+    st[b + 6] = kind
+    st[b + 7] = 0.0
+}
+
+fn spawn_enemy(mut st: [f32], kind: f32, x: f32, y: f32) {
+    let head = st[S_E_HEAD].to_u64() % E_COUNT
+    // Find a free slot near the head; if full, overwrite the head slot.
+    let slot = head
+    let tries: u64 = 0
+    while tries < E_COUNT {
+        let cand = (head + tries) % E_COUNT
+        if st[e_idx(cand)] < 0.5 {
+            slot = cand
+            tries = E_COUNT
+        } else {
+            tries += 1
+        }
+    }
+    st[S_E_HEAD] = ((slot + 1) % E_COUNT).to_f32()
+    let b = e_idx(slot)
+    let hp = if kind > 2.5 { boss_hp(st[S_LEVEL]) } else { enemy_hp(kind, st[S_TIME]) * (0.9 + rng01(mut st) * 0.2) }
+    st[b] = 1.0
+    st[b + 1] = x
+    st[b + 2] = y
+    st[b + 3] = 0.0
+    st[b + 4] = 0.0
+    st[b + 5] = hp
+    st[b + 6] = hp
+    st[b + 7] = kind
+    st[b + 8] = 0.0
+    st[b + 9] = 0.0
+    st[b + 10] = 0.0
+    st[b + 11] = -1.0
+    st[b + 12] = rng01(mut st) * 6.2831855
+    st[b + 13] = 0.88 + rng01(mut st) * 0.24
+}
+
+fn spawn_wave_enemy(mut st: [f32]) {
+    if alive_enemies(st) >= 88 {
+        return
+    }
+    let t = st[S_TIME]
+    let roll = rng01(mut st)
+    let tank_chance = if t < 45.0 { 0.0 } else { minf(0.11, 0.035 + (t - 45.0) * 0.00045) }
+    let para_chance = minf(0.32, 0.10 + t * 0.0011)
+    let kind = if roll < tank_chance {
+        2.0
+    } else if roll < tank_chance + para_chance {
+        1.0
+    } else {
+        0.0
+    }
+    let scale = view_scale(st[S_VW], st[S_VH])
+    let a = rng01(mut st) * 6.2831855
+    let half_w = st[S_VW] * 0.5 / maxf(0.2, scale)
+    let half_h = st[S_VH] * 0.5 / maxf(0.2, scale)
+    let ca = maxf(0.12, absf(cosf(a)))
+    let sa = maxf(0.12, absf(sinf(a)))
+    let dist = minf(half_w / ca, half_h / sa) + 55.0
+    let x = st[S_PX] + cosf(a) * dist
+    let y = st[S_PY] + sinf(a) * dist
+    let rr = sqrtf(x * x + y * y)
+    if rr > ARENA_R - 40.0 {
+        let s = (ARENA_R - 40.0) / rr
+        x = x * s
+        y = y * s
+    }
+    // If clamping pulled it too close to the player, mirror it.
+    let dx = x - st[S_PX]
+    let dy = y - st[S_PY]
+    if dx * dx + dy * dy < 240.0 * 240.0 {
+        x = st[S_PX] - dx
+        y = st[S_PY] - dy
+        let rr2 = sqrtf(x * x + y * y)
+        if rr2 > ARENA_R - 40.0 {
+            let s2 = (ARENA_R - 40.0) / rr2
+            x = x * s2
+            y = y * s2
+        }
+    }
+    spawn_enemy(mut st, kind, x, y)
+}
+
+fn spawn_boss(mut st: [f32]) {
+    st[S_BOSS_SPAWNED] = 1.0
+    let a = rng01(mut st) * 6.2831855
+    let x = st[S_PX] + cosf(a) * 540.0
+    let y = st[S_PY] + sinf(a) * 540.0
+    let rr = sqrtf(x * x + y * y)
+    if rr > ARENA_R - 110.0 {
+        let s = (ARENA_R - 110.0) / rr
+        x = x * s
+        y = y * s
+    }
+    let dx = x - st[S_PX]
+    let dy = y - st[S_PY]
+    if dx * dx + dy * dy < 380.0 * 380.0 {
+        x = st[S_PX] - dx
+        y = st[S_PY] - dy
+        let rr2 = sqrtf(x * x + y * y)
+        if rr2 > ARENA_R - 110.0 {
+            let s2 = (ARENA_R - 110.0) / rr2
+            x = x * s2
+            y = y * s2
+        }
+    }
+    spawn_enemy(mut st, BOSS_KIND, x, y)
+    st[S_BOSS_MODE] = BOSS_ENTRANCE
+    st[S_BOSS_T] = 1.2
+    st[S_BOSS_SUMMON_T] = 9.0
+    st[S_BOSS_CHARGE_T] = 4.5
+    st[S_BOSS_FLOAT_T] = 0.0
+    st[S_BOSS_FLOAT_ACC] = 0.0
+    st[S_BANNER_KIND] = 2.0
+    st[S_BANNER_T] = 3.6
+    st[S_SHAKE] = 12.0
+    st[S_FLASH] = 0.55
+    pulse(mut st, PULSE_BOSS)
+    burst(mut st, x, y, 70, 300.0, 5.5, 4.0, 0.8)
+    burst(mut st, x, y, 40, 190.0, 4.5, 1.0, 0.7)
+}
+
+fn damage_enemy(mut st: [f32], i: u64, dmg: f32, kx: f32, ky: f32) {
+    let b = e_idx(i)
+    if st[b] < 0.5 {
+        return
+    }
+    if st[b + 7] > 2.5 {
+        // MOTHER CELL: no knockback, bonus damage while it recovers from a
+        // charge, accumulated damage numbers, death is the win.
+        if st[S_BOSS_MODE] == BOSS_ENTRANCE {
+            return
+        }
+        let real_dmg = dmg * if st[S_BOSS_MODE] == BOSS_RECOVER { 1.25 } else { 1.0 }
+        st[b + 5] -= real_dmg
+        st[b + 8] = 1.0
+        st[S_BOSS_FLOAT_ACC] += real_dmg
+        if st[S_BOSS_FLOAT_T] <= 0.0 {
+            spawn_floater(mut st, st[b + 1], st[b + 2] - 104.0, st[S_BOSS_FLOAT_ACC], 2.0)
+            st[S_BOSS_FLOAT_ACC] = 0.0
+            st[S_BOSS_FLOAT_T] = 0.4
+        }
+        if st[b + 5] <= 0.0 {
+            let x = st[b + 1]
+            let y = st[b + 2]
+            st[b] = 0.0
+            st[S_KILLS] += 1.0
+            st[S_WIN] = 1.0
+            st[S_PHASE] = PHASE_OVER
+            st[S_OVER_T] = 0.0
+            st[S_SHAKE] = 14.0
+            st[S_FLASH] = 0.9
+            pulse(mut st, PULSE_WIN)
+            burst(mut st, x, y, 90, 320.0, 6.0, 4.0, 1.0)
+            burst(mut st, x, y, 60, 220.0, 5.0, 1.0, 0.9)
+            burst(mut st, x, y, 40, 150.0, 4.5, 0.0, 0.8)
+            burst(mut st, st[S_PX], st[S_PY], 50, 260.0, 5.0, 0.0, 0.9)
+            if st[S_TIME] > st[S_BEST_T] {
+                st[S_BEST_T] = st[S_TIME]
+            }
+            if st[S_KILLS] > st[S_BEST_K] {
+                st[S_BEST_K] = st[S_KILLS]
+            }
+            st[S_WINS] += 1.0
+            if st[S_BEST_WIN_T] < 0.5 || st[S_TIME] < st[S_BEST_WIN_T] {
+                st[S_BEST_WIN_T] = st[S_TIME]
+            }
+        }
+        return
+    }
+    st[b + 5] -= dmg
+    st[b + 8] = 1.0
+    let resist = if st[b + 7] > 1.5 { 0.18 } else if st[b + 7] > 0.5 { 0.7 } else { 1.0 }
+    st[b + 3] += kx * resist
+    st[b + 4] += ky * resist
+    if st[b + 7] > 1.5 {
+        spawn_floater(mut st, st[b + 1], st[b + 2] - 38.0, dmg, 0.0)
+    }
+    if st[b + 5] <= 0.0 {
+        let kind = st[b + 7]
+        let x = st[b + 1]
+        let y = st[b + 2]
+        st[b] = 0.0
+        st[S_KILLS] += 1.0
+        if st[S_BOSS_SPAWNED] < 0.5 {
+            st[S_METER] += meter_for_kill(kind)
+        }
+        let color_idx = if kind < 0.5 { 2.0 } else if kind < 1.5 { 3.0 } else { 4.0 }
+        let count: u64 = if kind > 1.5 { 30 } else if kind > 0.5 { 10 } else { 16 }
+        burst(mut st, x, y, count, if kind > 1.5 { 190.0 } else { 150.0 }, if kind > 1.5 { 5.5 } else { 4.0 }, color_idx, 0.55)
+        burst(mut st, x, y, 6, 90.0, 3.0, 1.0, 0.4)
+        if kind > 1.5 {
+            drop_gem(mut st, x, y, 6.0, 0.0)
+            drop_gem(mut st, x + 14.0, y, 2.0, 0.0)
+            if rng01(mut st) < 0.4 {
+                drop_gem(mut st, x - 14.0, y + 8.0, 25.0, 1.0)
+            }
+            st[S_SHAKE] = maxf(st[S_SHAKE], 3.5)
+        } else {
+            drop_gem(mut st, x, y, 1.0, 0.0)
+            if rng01(mut st) < 0.012 {
+                drop_gem(mut st, x + 10.0, y - 6.0, 25.0, 1.0)
+            }
+        }
+    }
+}
+
+fn clear_entities(mut st: [f32]) {
+    let i: u64 = 0
+    while i < E_COUNT { st[e_idx(i)] = 0.0; i += 1 }
+    i = 0
+    while i < PR_COUNT { st[pr_idx(i)] = 0.0; i += 1 }
+    i = 0
+    while i < G_COUNT { st[g_idx(i)] = 0.0; i += 1 }
+    i = 0
+    while i < P_COUNT { st[p_idx(i)] = 0.0; i += 1 }
+    i = 0
+    while i < F_COUNT { st[f_idx(i)] = 0.0; i += 1 }
+}
+
+fn reset_run(mut st: [f32]) {
+    clear_entities(mut st)
+    st[S_PHASE] = PHASE_PLAY
+    st[S_TIME] = 0.0
+    st[S_KILLS] = 0.0
+    st[S_LEVEL] = 1.0
+    st[S_XP] = 0.0
+    st[S_XPNEXT] = xp_for_level(1.0)
+    st[S_MAXHP] = 120.0
+    st[S_HP] = 120.0
+    st[S_PX] = 0.0
+    st[S_PY] = 0.0
+    st[S_PVX] = 0.0
+    st[S_PVY] = 0.0
+    st[S_FACE] = -1.5707963
+    st[S_SPEED] = 202.0
+    st[S_DMGMUL] = 1.0
+    st[S_MAGNET] = 138.0
+    st[S_BOLT_LVL] = 1.0
+    st[S_BOLT_T] = 0.25
+    st[S_ORBIT_LVL] = 0.0
+    st[S_ORBIT_A] = 0.0
+    st[S_NOVA_LVL] = 0.0
+    st[S_NOVA_T] = 1.0
+    st[S_NOVA_ON] = 0.0
+    st[S_NOVA_R] = 0.0
+    st[S_SPAWN_T] = 0.7
+    st[S_SHAKE] = 0.0
+    st[S_HURT_T] = 0.0
+    st[S_IFRAME] = 0.0
+    st[S_FLASH] = 0.0
+    st[S_PENDING] = 0.0
+    st[S_CAMX] = 0.0
+    st[S_CAMY] = 0.0
+    st[S_COMBO] = 0.0
+    st[S_COMBO_T] = 0.0
+    st[S_OVER_T] = 0.0
+    let bi: u64 = 64
+    while bi < 79 {
+        st[bi] = 0.0
+        bi += 1
+    }
+    st[S_STARTS] += 1.0
+    // A gentle opening ring so the first seconds already feel alive.
+    let i: u64 = 0
+    while i < 5 {
+        let a = i.to_f32() * 1.2566371 + 0.5
+        spawn_enemy(mut st, 0.0, cosf(a) * 430.0, sinf(a) * 430.0)
+        i += 1
+    }
+}
+
+fn init_state(mut st: [f32], seed: u32, best_packed: u32, best_win_packed: u32) {
+    let i: u64 = 0
+    while i < STATE_LEN {
+        st[i] = 0.0
+        i += 1
+    }
+    st[S_MAGIC] = 20261225.0
+    st[S_PHASE] = PHASE_TITLE
+    st[S_SEED] = (seed % 100000000).to_f32() + 17.0
+    st[S_RNG] = 1.0
+    st[S_LEVEL] = 1.0
+    st[S_XPNEXT] = xp_for_level(1.0)
+    st[S_MAXHP] = 120.0
+    st[S_HP] = 120.0
+    st[S_FACE] = -1.5707963
+    st[S_SPEED] = 202.0
+    st[S_DMGMUL] = 1.0
+    st[S_MAGNET] = 138.0
+    st[S_BOLT_LVL] = 1.0
+    st[S_BEST_T] = (best_packed % 65536).to_f32()
+    st[S_BEST_K] = (best_packed / 65536).to_f32()
+    st[S_BEST_WIN_T] = (best_win_packed % 65536).to_f32()
+    st[S_WINS] = (best_win_packed / 65536).to_f32()
+}
+
+// ---------- upgrades ----------
+
+fn upgrade_weight(st: [f32], id: f32) -> f32 {
+    if id == UP_ORBIT {
+        if st[S_ORBIT_LVL] < 0.5 { 3.2 } else if st[S_ORBIT_LVL] >= 5.0 { 0.0 } else { 1.8 }
+    } else if id == UP_NOVA {
+        if st[S_NOVA_LVL] < 0.5 { 3.2 } else if st[S_NOVA_LVL] >= 5.0 { 0.0 } else { 1.8 }
+    } else if id == UP_BOLT {
+        if st[S_BOLT_LVL] >= 8.0 { 0.0 } else { 2.2 }
+    } else if id == UP_HEAL {
+        if st[S_HP] < st[S_MAXHP] * 0.55 { 2.4 } else { 0.35 }
+    } else if id == UP_SPEED {
+        if st[S_SPEED] >= 300.0 { 0.0 } else { 1.3 }
+    } else if id == UP_MAGNET {
+        if st[S_MAGNET] >= 260.0 { 0.0 } else { 1.2 }
+    } else {
+        1.5
+    }
+}
+
+fn gen_choices(mut st: [f32]) {
+    let picked: [f32; 3] = [-1.0, -1.0, -1.0]
+    let slot: u64 = 0
+    while slot < 3 {
+        let total = 0.0
+        let id: u64 = 0
+        while id < 8 {
+            let taken = picked[0] == id.to_f32() || picked[1] == id.to_f32() || picked[2] == id.to_f32()
+            if !taken {
+                total += upgrade_weight(st, id.to_f32())
+            }
+            id += 1
+        }
+        let roll = rng01(mut st) * maxf(0.001, total)
+        let acc = 0.0
+        let chosen: f32 = 6.0
+        id = 0
+        while id < 8 {
+            let taken2 = picked[0] == id.to_f32() || picked[1] == id.to_f32() || picked[2] == id.to_f32()
+            if !taken2 {
+                let wgt = upgrade_weight(st, id.to_f32())
+                acc += wgt
+                if wgt > 0.0 && roll <= acc && chosen == 6.0 {
+                    chosen = id.to_f32()
+                    id = 8
+                } else {
+                    id += 1
+                }
+            } else {
+                id += 1
+            }
+        }
+        picked[slot] = chosen
+        slot += 1
+    }
+    st[S_CHOICE0] = picked[0]
+    st[S_CHOICE1] = picked[1]
+    st[S_CHOICE2] = picked[2]
+}
+
+fn apply_upgrade(mut st: [f32], id: f32) {
+    if id == UP_BOLT {
+        st[S_BOLT_LVL] += 1.0
+    } else if id == UP_ORBIT {
+        st[S_ORBIT_LVL] += 1.0
+    } else if id == UP_NOVA {
+        st[S_NOVA_LVL] += 1.0
+        if st[S_NOVA_LVL] < 1.5 {
+            st[S_NOVA_T] = 0.6
+        }
+    } else if id == UP_SPEED {
+        st[S_SPEED] *= 1.09
+    } else if id == UP_VITALITY {
+        st[S_MAXHP] += 25.0
+        st[S_HP] = minf(st[S_MAXHP], st[S_HP] + 25.0)
+    } else if id == UP_MAGNET {
+        st[S_MAGNET] += 38.0
+    } else if id == UP_DAMAGE {
+        st[S_DMGMUL] *= 1.14
+    } else if id == UP_HEAL {
+        st[S_HP] = minf(st[S_MAXHP], st[S_HP] + 45.0)
+        burst(mut st, st[S_PX], st[S_PY], 18, 120.0, 4.0, 5.0, 0.6)
+    }
+    burst(mut st, st[S_PX], st[S_PY], 22, 170.0, 4.0, 0.0, 0.55)
+}
+
+fn enter_levelup(mut st: [f32]) {
+    st[S_PHASE] = PHASE_LEVEL
+    gen_choices(mut st)
+    pulse(mut st, PULSE_LEVEL)
+    st[S_FLASH] = maxf(st[S_FLASH], 0.35)
+    burst(mut st, st[S_PX], st[S_PY], 30, 230.0, 4.5, 0.0, 0.7)
+}
+
+fn gain_xp(mut st: [f32], amount: f32) {
+    st[S_XP] += amount
+    while st[S_XP] >= st[S_XPNEXT] {
+        st[S_XP] -= st[S_XPNEXT]
+        st[S_LEVEL] += 1.0
+        st[S_XPNEXT] = xp_for_level(st[S_LEVEL])
+        st[S_PENDING] += 1.0
+    }
+}
+
+// Card layout shared by tap handling and rendering.
+// Portrait: three stacked cards. Landscape: three columns.
+@derive(Copy)
+pub struct Rect {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+pub fn card_rect(i: u64, vw: f32, vh: f32) -> Rect {
+    if vh >= vw {
+        let cw = minf(vw - 44.0, 430.0)
+        let ch = minf(168.0, vh * 0.205)
+        let gap = 16.0
+        let total = ch * 3.0 + gap * 2.0
+        let y0 = vh * 0.5 - total * 0.5 + 44.0
+        Rect { x: vw * 0.5 - cw * 0.5, y: y0 + i.to_f32() * (ch + gap), w: cw, h: ch }
+    } else {
+        let cw = minf(252.0, vw * 0.29)
+        let ch = minf(252.0, vh * 0.62)
+        let gap = 18.0
+        let total = cw * 3.0 + gap * 2.0
+        let x0 = vw * 0.5 - total * 0.5
+        Rect { x: x0 + i.to_f32() * (cw + gap), y: vh * 0.5 - ch * 0.5 + 30.0, w: cw, h: ch }
+    }
+}
+
+pub fn win_panel_rect(vw: f32, vh: f32) -> Rect {
+    if vh >= vw {
+        let pw = minf(vw - 40.0, 400.0)
+        let ph = minf(560.0, vh - 72.0)
+        Rect { x: vw * 0.5 - pw * 0.5, y: vh * 0.5 - ph * 0.5, w: pw, h: ph }
+    } else {
+        let pw = minf(vw - 80.0, 620.0)
+        let ph = vh - 32.0
+        Rect { x: vw * 0.5 - pw * 0.5, y: vh * 0.5 - ph * 0.5, w: pw, h: ph }
+    }
+}
+
+pub fn win_button_rect(i: u64, vw: f32, vh: f32) -> Rect {
+    let p = win_panel_rect(vw, vh)
+    if vh >= vw {
+        let bw = 264.0
+        let bh = 58.0
+        Rect { x: vw * 0.5 - bw * 0.5, y: p.y + p.h - 142.0 + i.to_f32() * 70.0, w: bw, h: bh }
+    } else {
+        let bw = 248.0
+        let bh = 56.0
+        Rect { x: vw * 0.5 - bw - 8.0 + i.to_f32() * (bw + 16.0), y: p.y + p.h - 74.0, w: bw, h: bh }
+    }
+}
+
+pub fn mute_center(vw: f32, vh: f32) -> Rect {
+    Rect { x: vw - 34.0, y: 92.0, w: 24.0, h: 24.0 }
+}
+
+// ---------- weapons ----------
+
+fn nearest_enemy(st: [f32], max_dist: f32) -> i64 {
+    let boss = boss_index(st)
+    if boss >= 0 {
+        let bb = e_idx(boss.to_u64())
+        let bdx = st[bb + 1] - st[S_PX]
+        let bdy = st[bb + 2] - st[S_PY]
+        if bdx * bdx + bdy * bdy < 720.0 * 720.0 && st[bb + 9] > 0.12 {
+            return boss
+        }
+    }
+    let best: i64 = -1
+    let best_d2 = max_dist * max_dist
+    let i: u64 = 0
+    while i < E_COUNT {
+        let b = e_idx(i)
+        if st[b] > 0.5 && st[b + 9] > 0.12 {
+            let dx = st[b + 1] - st[S_PX]
+            let dy = st[b + 2] - st[S_PY]
+            let d2 = dx * dx + dy * dy
+            if d2 < best_d2 {
+                best_d2 = d2
+                best = i.to_i64()
+            }
+        }
+        i += 1
+    }
+    best
+}
+
+fn fire_bolt(mut st: [f32]) {
+    let target = nearest_enemy(st, 560.0)
+    if target < 0 {
+        st[S_BOLT_T] = 0.08
+        return
+    }
+    let tb = e_idx(target.to_u64())
+    let base_a = atan2f(st[tb + 2] - st[S_PY], st[tb + 1] - st[S_PX])
+    let count = bolt_count(st[S_BOLT_LVL]).to_u64()
+    let i: u64 = 0
+    while i < count {
+        let spread = (i.to_f32() - (count.to_f32() - 1.0) * 0.5) * 0.14
+        let a = base_a + spread
+        let head = st[S_PR_HEAD].to_u64() % PR_COUNT
+        st[S_PR_HEAD] = ((head + 1) % PR_COUNT).to_f32()
+        let b = pr_idx(head)
+        st[b] = 1.0
+        st[b + 1] = st[S_PX] + cosf(a) * 22.0
+        st[b + 2] = st[S_PY] + sinf(a) * 22.0
+        st[b + 3] = cosf(a) * 540.0
+        st[b + 4] = sinf(a) * 540.0
+        st[b + 5] = bolt_damage(st[S_BOLT_LVL], st[S_DMGMUL])
+        st[b + 6] = 1.15
+        st[b + 7] = 0.0
+        i += 1
+    }
+    st[S_BOLT_T] = bolt_interval(st[S_BOLT_LVL])
+    pulse(mut st, PULSE_SHOOT)
+}
+
+fn update_weapons(mut st: [f32], dt: f32) {
+    st[S_BOLT_T] -= dt
+    if st[S_BOLT_T] <= 0.0 {
+        fire_bolt(mut st)
+    }
+    // Orbiting drops.
+    if st[S_ORBIT_LVL] > 0.5 {
+        st[S_ORBIT_A] += dt * 2.7
+        let blades = orbit_blades(st[S_ORBIT_LVL]).to_u64()
+        let radius = 78.0 + st[S_ORBIT_LVL] * 4.0
+        let dmg = orbit_damage(st[S_ORBIT_LVL], st[S_DMGMUL])
+        let bi: u64 = 0
+        while bi < blades {
+            let a = st[S_ORBIT_A] + bi.to_f32() * 6.2831855 / blades.to_f32()
+            let bx = st[S_PX] + cosf(a) * radius
+            let by = st[S_PY] + sinf(a) * radius
+            let i: u64 = 0
+            while i < E_COUNT {
+                let b = e_idx(i)
+                if st[b] > 0.5 && st[b + 10] <= 0.0 {
+                    let dx = st[b + 1] - bx
+                    let dy = st[b + 2] - by
+                    let rr = enemy_radius(st[b + 7]) + 15.0
+                    if dx * dx + dy * dy < rr * rr {
+                        let d = maxf(1.0, sqrtf(dx * dx + dy * dy))
+                        damage_enemy(mut st, i, dmg, dx / d * 260.0, dy / d * 260.0)
+                        if st[b] > 0.5 {
+                            st[b + 10] = 0.38
+                        }
+                    }
+                }
+                i += 1
+            }
+            bi += 1
+        }
+    }
+    // Nova pulse.
+    if st[S_NOVA_LVL] > 0.5 {
+        if st[S_NOVA_ON] > 0.5 {
+            st[S_NOVA_R] += dt * 430.0
+            let i: u64 = 0
+            while i < E_COUNT {
+                let b = e_idx(i)
+                if st[b] > 0.5 && st[b + 11] != st[S_NOVA_ID] {
+                    let dx = st[b + 1] - st[S_PX]
+                    let dy = st[b + 2] - st[S_PY]
+                    let d = sqrtf(dx * dx + dy * dy)
+                    if d < st[S_NOVA_R] + enemy_radius(st[b + 7]) {
+                        st[b + 11] = st[S_NOVA_ID]
+                        let dd = maxf(1.0, d)
+                        damage_enemy(mut st, i, st[S_NOVA_DMG], dx / dd * 380.0, dy / dd * 380.0)
+                    }
+                }
+                i += 1
+            }
+            if st[S_NOVA_R] > 205.0 {
+                st[S_NOVA_ON] = 0.0
+                st[S_NOVA_T] = nova_period(st[S_NOVA_LVL])
+            }
+        } else {
+            st[S_NOVA_T] -= dt
+            if st[S_NOVA_T] <= 0.0 {
+                st[S_NOVA_ON] = 1.0
+                st[S_NOVA_R] = 24.0
+                st[S_NOVA_ID] += 1.0
+                st[S_NOVA_DMG] = nova_damage(st[S_NOVA_LVL], st[S_DMGMUL])
+                st[S_SHAKE] = maxf(st[S_SHAKE], 2.0)
+                pulse(mut st, PULSE_NOVA)
+            }
+        }
+    }
+    // Projectiles.
+    let i: u64 = 0
+    while i < PR_COUNT {
+        let b = pr_idx(i)
+        if st[b] > 0.5 {
+            st[b + 6] -= dt
+            st[b + 1] += st[b + 3] * dt
+            st[b + 2] += st[b + 4] * dt
+            if st[b + 6] <= 0.0 {
+                st[b] = 0.0
+            } else {
+                let j: u64 = 0
+                let hit = false
+                while j < E_COUNT && !hit {
+                    let eb = e_idx(j)
+                    if st[eb] > 0.5 && st[eb + 9] > 0.1 {
+                        let dx = st[eb + 1] - st[b + 1]
+                        let dy = st[eb + 2] - st[b + 2]
+                        let rr = enemy_radius(st[eb + 7]) + 8.0
+                        if dx * dx + dy * dy < rr * rr {
+                            let sp = maxf(1.0, sqrtf(st[b + 3] * st[b + 3] + st[b + 4] * st[b + 4]))
+                            damage_enemy(mut st, j, st[b + 5], st[b + 3] / sp * 190.0, st[b + 4] / sp * 190.0)
+                            burst(mut st, st[b + 1], st[b + 2], 4, 110.0, 3.0, 0.0, 0.3)
+                            st[b] = 0.0
+                            hit = true
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+// ---------- per-frame updates ----------
+
+fn update_particles(mut st: [f32], dt: f32) {
+    let i: u64 = 0
+    while i < P_COUNT {
+        let b = p_idx(i)
+        if st[b] > 0.5 {
+            st[b + 5] -= dt
+            if st[b + 5] <= 0.0 {
+                st[b] = 0.0
+            } else {
+                let drag = 1.0 / (1.0 + st[b + 9] * dt)
+                st[b + 3] *= drag
+                st[b + 4] *= drag
+                st[b + 1] += st[b + 3] * dt
+                st[b + 2] += st[b + 4] * dt
+            }
+        }
+        i += 1
+    }
+    i = 0
+    while i < F_COUNT {
+        let b = f_idx(i)
+        if st[b] > 0.5 {
+            st[b + 3] -= dt
+            st[b + 2] -= dt * 46.0
+            if st[b + 3] <= 0.0 {
+                st[b] = 0.0
+            }
+        }
+        i += 1
+    }
+}
+
+fn hurt_player(mut st: [f32], dmg: f32, from_x: f32, from_y: f32) {
+    if st[S_IFRAME] > 0.0 || st[S_PHASE] != PHASE_PLAY {
+        return
+    }
+    st[S_HP] -= dmg
+    st[S_IFRAME] = 1.0
+    st[S_HURT_T] = 0.45
+    st[S_SHAKE] = maxf(st[S_SHAKE], 6.0)
+    pulse(mut st, PULSE_HURT)
+    let dx = st[S_PX] - from_x
+    let dy = st[S_PY] - from_y
+    let d = maxf(1.0, sqrtf(dx * dx + dy * dy))
+    st[S_PVX] += dx / d * 210.0
+    st[S_PVY] += dy / d * 210.0
+    burst(mut st, st[S_PX], st[S_PY], 14, 170.0, 4.0, 1.0, 0.5)
+    if st[S_HP] <= 0.0 {
+        st[S_HP] = 0.0
+        st[S_PHASE] = PHASE_OVER
+        st[S_OVER_T] = 0.0
+        st[S_SHAKE] = 10.0
+        pulse(mut st, PULSE_DEATH)
+        burst(mut st, st[S_PX], st[S_PY], 60, 280.0, 5.5, 1.0, 0.9)
+        burst(mut st, st[S_PX], st[S_PY], 30, 170.0, 4.0, 0.0, 0.8)
+        if st[S_TIME] > st[S_BEST_T] {
+            st[S_BEST_T] = st[S_TIME]
+        }
+        if st[S_KILLS] > st[S_BEST_K] {
+            st[S_BEST_K] = st[S_KILLS]
+        }
+    }
+}
+
+fn update_enemies(mut st: [f32], dt: f32, hostile: bool) {
+    // Separation pass (soft push apart).
+    let i: u64 = 0
+    while i < E_COUNT {
+        let b = e_idx(i)
+        if st[b] > 0.5 {
+            let j = i + 1
+            while j < E_COUNT {
+                let ob = e_idx(j)
+                if st[ob] > 0.5 {
+                    let dx = st[ob + 1] - st[b + 1]
+                    let dy = st[ob + 2] - st[b + 2]
+                    let rr = enemy_radius(st[b + 7]) + enemy_radius(st[ob + 7])
+                    let d2 = dx * dx + dy * dy
+                    if d2 > 0.01 && d2 < rr * rr {
+                        let d = sqrtf(d2)
+                        let push = (rr - d) * 0.5 * minf(1.0, dt * 9.0)
+                        let ux = dx / d
+                        let uy = dy / d
+                        if st[b + 7] > 2.5 {
+                            st[ob + 1] += ux * push * 2.0
+                            st[ob + 2] += uy * push * 2.0
+                        } else if st[ob + 7] > 2.5 {
+                            st[b + 1] -= ux * push * 2.0
+                            st[b + 2] -= uy * push * 2.0
+                        } else {
+                            st[b + 1] -= ux * push
+                            st[b + 2] -= uy * push
+                            st[ob + 1] += ux * push
+                            st[ob + 2] += uy * push
+                        }
+                    }
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    i = 0
+    while i < E_COUNT {
+        let b = e_idx(i)
+        if st[b] > 0.5 {
+            st[b + 9] = minf(1.0, st[b + 9] + dt / 0.35)
+            st[b + 8] = maxf(0.0, st[b + 8] - dt * 5.0)
+            st[b + 10] = maxf(0.0, st[b + 10] - dt)
+            if st[b + 7] > 2.5 {
+                update_boss(mut st, b, dt, hostile)
+            } else {
+            let dx = st[S_PX] - st[b + 1]
+            let dy = st[S_PY] - st[b + 2]
+            let d = maxf(1.0, sqrtf(dx * dx + dy * dy))
+            let sp = enemy_speed(st[b + 7], st[S_TIME]) * st[b + 13]
+            // Parasites weave a little; clots wobble.
+            let weave = if st[b + 7] > 0.5 && st[b + 7] < 1.5 {
+                sinf(st[S_PTIME] * 5.0 + st[b + 12]) * 0.45
+            } else {
+                sinf(st[S_PTIME] * 3.0 + st[b + 12]) * 0.12
+            }
+            let ux = dx / d
+            let uy = dy / d
+            let vx = (ux - uy * weave) * sp + st[b + 3]
+            let vy = (uy + ux * weave) * sp + st[b + 4]
+            st[b + 1] += vx * dt
+            st[b + 2] += vy * dt
+            let kd = 1.0 / (1.0 + 6.5 * dt)
+            st[b + 3] *= kd
+            st[b + 4] *= kd
+            // Keep inside the vessel.
+            let rr = sqrtf(st[b + 1] * st[b + 1] + st[b + 2] * st[b + 2])
+            if rr > ARENA_R - 24.0 {
+                let s = (ARENA_R - 24.0) / rr
+                st[b + 1] *= s
+                st[b + 2] *= s
+            }
+            if hostile && st[b + 9] > 0.6 {
+                let ndx = st[S_PX] - st[b + 1]
+                let ndy = st[S_PY] - st[b + 2]
+                let contact = PLAYER_R + enemy_radius(st[b + 7]) - 3.0
+                if ndx * ndx + ndy * ndy < contact * contact {
+                    hurt_player(mut st, contact_damage(st[b + 7]), st[b + 1], st[b + 2])
+                    st[b + 3] -= ndx / maxf(1.0, sqrtf(ndx * ndx + ndy * ndy)) * 240.0
+                    st[b + 4] -= ndy / maxf(1.0, sqrtf(ndx * ndx + ndy * ndy)) * 240.0
+                }
+            }
+            }
+        }
+        i += 1
+    }
+}
+
+// MOTHER CELL behavior: chase, telegraphed charge, summon ring, enrage.
+fn update_boss(mut st: [f32], b: u64, dt: f32, hostile: bool) {
+    let enrage = st[b + 5] < st[b + 6] * 0.3
+    st[S_BOSS_T] -= dt
+    st[S_BOSS_CHARGE_T] -= dt
+    st[S_BOSS_SUMMON_T] -= dt
+    st[S_BOSS_FLOAT_T] = maxf(0.0, st[S_BOSS_FLOAT_T] - dt)
+    let dx = st[S_PX] - st[b + 1]
+    let dy = st[S_PY] - st[b + 2]
+    let d = maxf(1.0, sqrtf(dx * dx + dy * dy))
+    let ux = dx / d
+    let uy = dy / d
+    let vx: f32 = 0.0
+    let vy: f32 = 0.0
+    let mode = st[S_BOSS_MODE]
+    if mode == BOSS_ENTRANCE {
+        if st[S_BOSS_T] <= 0.0 {
+            st[S_BOSS_MODE] = BOSS_CHASE
+        }
+    } else if mode == BOSS_CHASE {
+        let sp = if enrage { 86.0 } else { 62.0 }
+        vx = ux * sp
+        vy = uy * sp
+        if st[S_BOSS_CHARGE_T] <= 0.0 && d > 230.0 && d < 650.0 {
+            st[S_BOSS_MODE] = BOSS_TELEGRAPH
+            st[S_BOSS_T] = 0.85
+            st[S_BOSS_DX] = ux
+            st[S_BOSS_DY] = uy
+            pulse(mut st, PULSE_BOSS)
+        } else if st[S_BOSS_SUMMON_T] <= 0.0 {
+            st[S_BOSS_MODE] = BOSS_SUMMON
+            st[S_BOSS_T] = 0.75
+            st[S_BOSS_SUMMON_T] = if enrage { 10.0 } else { 14.0 }
+            st[S_SHAKE] = maxf(st[S_SHAKE], 5.0)
+            pulse(mut st, PULSE_NOVA)
+            let k: u64 = 0
+            while k < 5 {
+                let a = k.to_f32() * 1.2566371 + st[S_PTIME]
+                spawn_enemy(mut st, 0.0, st[b + 1] + cosf(a) * 170.0, st[b + 2] + sinf(a) * 170.0)
+                k += 1
+            }
+            burst(mut st, st[b + 1], st[b + 2], 36, 240.0, 5.0, 2.0, 0.6)
+        }
+    } else if mode == BOSS_TELEGRAPH {
+        // Track the player early, lock the direction for the last half.
+        if st[S_BOSS_T] > 0.45 {
+            st[S_BOSS_DX] = ux
+            st[S_BOSS_DY] = uy
+        }
+        vx = st[S_BOSS_DX] * 16.0
+        vy = st[S_BOSS_DY] * 16.0
+        if st[S_BOSS_T] <= 0.0 {
+            st[S_BOSS_MODE] = BOSS_CHARGE
+            st[S_BOSS_T] = 0.62
+            st[S_SHAKE] = maxf(st[S_SHAKE], 4.0)
+            pulse(mut st, PULSE_NOVA)
+        }
+    } else if mode == BOSS_CHARGE {
+        let sp = if enrage { 645.0 } else { 560.0 }
+        vx = st[S_BOSS_DX] * sp
+        vy = st[S_BOSS_DY] * sp
+        spawn_particle(mut st, st[b + 1] - st[S_BOSS_DX] * 70.0, st[b + 2] - st[S_BOSS_DY] * 70.0,
+            -st[S_BOSS_DX] * 60.0, -st[S_BOSS_DY] * 60.0, 0.45, 7.0, 4.0)
+        if st[S_BOSS_T] <= 0.0 {
+            st[S_BOSS_MODE] = BOSS_RECOVER
+            st[S_BOSS_T] = 1.15
+            st[S_BOSS_CHARGE_T] = if enrage { 4.2 } else { 6.0 }
+        }
+    } else if mode == BOSS_RECOVER {
+        if st[S_BOSS_T] <= 0.0 {
+            st[S_BOSS_MODE] = BOSS_CHASE
+        }
+    } else if mode == BOSS_SUMMON {
+        if st[S_BOSS_T] <= 0.0 {
+            st[S_BOSS_MODE] = BOSS_CHASE
+        }
+    }
+    st[b + 1] += vx * dt
+    st[b + 2] += vy * dt
+    let rr = sqrtf(st[b + 1] * st[b + 1] + st[b + 2] * st[b + 2])
+    if rr > ARENA_R - 96.0 {
+        let s = (ARENA_R - 96.0) / rr
+        st[b + 1] *= s
+        st[b + 2] *= s
+    }
+    if hostile && st[S_BOSS_MODE] != BOSS_ENTRANCE {
+        let ndx = st[S_PX] - st[b + 1]
+        let ndy = st[S_PY] - st[b + 2]
+        let contact = PLAYER_R + enemy_radius(BOSS_KIND) - 3.0
+        if ndx * ndx + ndy * ndy < contact * contact {
+            hurt_player(mut st, if st[S_BOSS_MODE] == BOSS_CHARGE { 36.0 } else { 24.0 }, st[b + 1], st[b + 2])
+        }
+    }
+}
+
+fn update_gems(mut st: [f32], dt: f32) {
+    let i: u64 = 0
+    while i < G_COUNT {
+        let b = g_idx(i)
+        if st[b] > 0.5 {
+            st[b + 7] += dt
+            let dx = st[S_PX] - st[b + 1]
+            let dy = st[S_PY] - st[b + 2]
+            let d = maxf(1.0, sqrtf(dx * dx + dy * dy))
+            let radius = if st[b + 6] > 0.5 { st[S_MAGNET] * 0.8 } else { st[S_MAGNET] }
+            let accel = magnet_accel(d, radius)
+            if accel > 0.0 && st[b + 7] > 0.25 {
+                st[b + 3] += dx / d * accel * dt
+                st[b + 4] += dy / d * accel * dt
+            }
+            let drag = 1.0 / (1.0 + 3.2 * dt)
+            st[b + 3] *= drag
+            st[b + 4] *= drag
+            st[b + 1] += st[b + 3] * dt
+            st[b + 2] += st[b + 4] * dt
+            if d < 40.0 && st[b + 7] > 0.15 {
+                st[b] = 0.0
+                if st[b + 6] > 0.5 {
+                    st[S_HP] = minf(st[S_MAXHP], st[S_HP] + st[b + 5])
+                    spawn_floater(mut st, st[S_PX], st[S_PY] - 34.0, st[b + 5], 1.0)
+                    burst(mut st, st[S_PX], st[S_PY], 14, 130.0, 4.0, 5.0, 0.55)
+                    pulse(mut st, PULSE_HEAL)
+                } else {
+                    if st[S_BOSS_SPAWNED] < 0.5 {
+                        st[S_METER] += meter_for_gem(st[b + 5])
+                    }
+                    gain_xp(mut st, st[b + 5])
+                    st[S_COMBO] = minf(24.0, st[S_COMBO] + 1.0)
+                    st[S_COMBO_T] = 1.1
+                    burst(mut st, st[S_PX], st[S_PY], 3, 90.0, 3.0, 0.0, 0.32)
+                    pulse(mut st, PULSE_PICKUP)
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+fn step_play(mut st: [f32], input: u32, dt: f32) {
+    st[S_TIME] += dt
+    // Movement input: joystick wins, keyboard adds.
+    let mx: f32 = 0.0
+    let my: f32 = 0.0
+    if (input & IN_LEFT) != 0 { mx -= 1.0 }
+    if (input & IN_RIGHT) != 0 { mx += 1.0 }
+    if (input & IN_UP) != 0 { my -= 1.0 }
+    if (input & IN_DOWN) != 0 { my += 1.0 }
+    if st[S_JOY_ON] > 0.5 {
+        mx = st[S_JOY_X]
+        my = st[S_JOY_Y]
+    }
+    let mlen = sqrtf(mx * mx + my * my)
+    if mlen > 1.0 {
+        mx /= mlen
+        my /= mlen
+    }
+    let amt = minf(1.0, sqrtf(mx * mx + my * my))
+    st[S_MOVE] = amt
+    let target_vx = mx * st[S_SPEED]
+    let target_vy = my * st[S_SPEED]
+    let blend = minf(1.0, dt * 11.0)
+    st[S_PVX] += (target_vx - st[S_PVX]) * blend
+    st[S_PVY] += (target_vy - st[S_PVY]) * blend
+    st[S_PX] += st[S_PVX] * dt
+    st[S_PY] += st[S_PVY] * dt
+    let rr = sqrtf(st[S_PX] * st[S_PX] + st[S_PY] * st[S_PY])
+    if rr > ARENA_R - 46.0 {
+        let s = (ARENA_R - 46.0) / rr
+        st[S_PX] *= s
+        st[S_PY] *= s
+    }
+    if amt > 0.12 {
+        st[S_FACE] = atan2f(my, mx)
+    }
+    st[S_SQUASH] = amt
+    // Trail droplets while moving fast.
+    if amt > 0.55 && rng01(mut st) < dt * 22.0 {
+        spawn_particle(mut st, st[S_PX] - cosf(st[S_FACE]) * 16.0, st[S_PY] - sinf(st[S_FACE]) * 16.0, -st[S_PVX] * 0.25, -st[S_PVY] * 0.25, 0.4, 3.4, 1.0)
+    }
+    st[S_IFRAME] = maxf(0.0, st[S_IFRAME] - dt)
+    st[S_HURT_T] = maxf(0.0, st[S_HURT_T] - dt)
+    st[S_COMBO_T] -= dt
+    if st[S_COMBO_T] <= 0.0 {
+        st[S_COMBO] = 0.0
+    }
+    // Hidden boss counter: full summons MOTHER CELL at any clock time.
+    // No HUD, warning, or hint exposes progress or method to the player.
+    if st[S_ENDLESS] < 0.5 && st[S_BOSS_SPAWNED] < 0.5 && st[S_METER] >= METER_THRESHOLD {
+        spawn_boss(mut st)
+    }
+    // Spawning. Regular spawns thin out while the boss is alive so the
+    // fight stays readable; the arena never fully empties.
+    st[S_SPAWN_T] -= dt
+    if st[S_SPAWN_T] <= 0.0 {
+        let boss_alive = boss_index(st) >= 0
+        st[S_SPAWN_T] = spawn_interval(st[S_TIME]) * (0.8 + rng01(mut st) * 0.45)
+            * if boss_alive { 3.5 } else { 1.0 }
+        let batch = (if boss_alive { minf(spawn_batch(st[S_TIME]), 2.0) } else { spawn_batch(st[S_TIME]) }).to_u64()
+        let i: u64 = 0
+        while i < batch {
+            spawn_wave_enemy(mut st)
+            i += 1
+        }
+    }
+    update_weapons(mut st, dt)
+    update_enemies(mut st, dt, true)
+    update_gems(mut st, dt)
+    update_particles(mut st, dt)
+    if st[S_PENDING] > 0.0 && st[S_PHASE] == PHASE_PLAY {
+        st[S_PENDING] -= 1.0
+        enter_levelup(mut st)
+    }
+}
+
+fn handle_tap(mut st: [f32], tap: u32) {
+    if tap == 4294967295 {
+        return
+    }
+    let tx = (tap / 65536).to_f32() / 1000.0 * st[S_VW]
+    let ty = (tap % 65536).to_f32() / 1000.0 * st[S_VH]
+    let mc = mute_center(st[S_VW], st[S_VH])
+    let mdx = tx - mc.x
+    let mdy = ty - mc.y
+    if mdx * mdx + mdy * mdy < 30.0 * 30.0 {
+        st[S_MUTED] = if st[S_MUTED] > 0.5 { 0.0 } else { 1.0 }
+        return
+    }
+    if st[S_PHASE] == PHASE_TITLE {
+        reset_run(mut st)
+    } else if st[S_PHASE] == PHASE_LEVEL {
+        let i: u64 = 0
+        while i < 3 {
+            let r = card_rect(i, st[S_VW], st[S_VH])
+            if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
+                let id = if i == 0 { st[S_CHOICE0] } else if i == 1 { st[S_CHOICE1] } else { st[S_CHOICE2] }
+                apply_upgrade(mut st, id)
+                if st[S_PENDING] > 0.0 {
+                    st[S_PENDING] -= 1.0
+                    gen_choices(mut st)
+                } else {
+                    st[S_PHASE] = PHASE_PLAY
+                }
+                return
+            }
+            i += 1
+        }
+    } else if st[S_PHASE] == PHASE_OVER {
+        if st[S_WIN] > 0.5 {
+            if st[S_OVER_T] > 1.4 {
+                let i: u64 = 0
+                while i < 2 {
+                    let r = win_button_rect(i, st[S_VW], st[S_VH])
+                    if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
+                        if i == 0 {
+                            reset_run(mut st)
+                        } else {
+                            // Continue endless: boss stays dead, spawns resume
+                            // at full rate, heal half as a reward.
+                            st[S_ENDLESS] = 1.0
+                            st[S_WIN] = 0.0
+                            st[S_PHASE] = PHASE_PLAY
+                            st[S_IFRAME] = 2.0
+                            st[S_HP] = minf(st[S_MAXHP], st[S_HP] + st[S_MAXHP] * 0.5)
+                        }
+                        return
+                    }
+                    i += 1
+                }
+            }
+        } else if st[S_OVER_T] > 1.1 {
+            reset_run(mut st)
+        }
+    }
+}
+
+fn update(mut st: [f32], input: u32, dt_raw: f32, seed: u32, best_packed: u32, best_win_packed: u32, tap: u32) {
+    if st[S_MAGIC] != 20261225.0 {
+        init_state(mut st, seed, best_packed, best_win_packed)
+    }
+    // Best values from the shell only ever raise ours.
+    let bt = (best_packed % 65536).to_f32()
+    let bk = (best_packed / 65536).to_f32()
+    if bt > st[S_BEST_T] { st[S_BEST_T] = bt }
+    if bk > st[S_BEST_K] { st[S_BEST_K] = bk }
+    let bwt = (best_win_packed % 65536).to_f32()
+    let bwins = (best_win_packed / 65536).to_f32()
+    if bwins > st[S_WINS] { st[S_WINS] = bwins }
+    if bwt > 0.5 && (st[S_BEST_WIN_T] < 0.5 || bwt < st[S_BEST_WIN_T]) { st[S_BEST_WIN_T] = bwt }
+    let dt = clampf(dt_raw, 0.0, 0.25)
+    st[S_PTIME] += dt
+    st[S_SHAKE] = maxf(0.0, st[S_SHAKE] - dt * 16.0)
+    st[S_FLASH] = maxf(0.0, st[S_FLASH] - dt * 1.8)
+    st[S_BANNER_T] = maxf(0.0, st[S_BANNER_T] - dt)
+    handle_tap(mut st, tap)
+    // Keyboard card picks.
+    if st[S_PHASE] == PHASE_LEVEL {
+        let pick: i64 = if (input & IN_C1) != 0 { 0 } else if (input & IN_C2) != 0 { 1 } else if (input & IN_C3) != 0 { 2 } else { -1 }
+        if pick >= 0 {
+            let id = if pick == 0 { st[S_CHOICE0] } else if pick == 1 { st[S_CHOICE1] } else { st[S_CHOICE2] }
+            apply_upgrade(mut st, id)
+            if st[S_PENDING] > 0.0 {
+                st[S_PENDING] -= 1.0
+                gen_choices(mut st)
+            } else {
+                st[S_PHASE] = PHASE_PLAY
+            }
+        }
+    }
+    if st[S_PHASE] == PHASE_PLAY {
+        let steps = clampf(dt / (1.0 / 60.0) + 0.5, 1.0, 15.0).to_u64()
+        let sdt = dt / steps.to_f32()
+        let i: u64 = 0
+        while i < steps && st[S_PHASE] == PHASE_PLAY {
+            step_play(mut st, input, sdt)
+            i += 1
+        }
+        // If a level-up interrupted the substeps, particles still settle.
+        if st[S_PHASE] == PHASE_LEVEL {
+            update_particles(mut st, dt * 0.3)
+        }
+    } else if st[S_PHASE] == PHASE_TITLE {
+        st[S_AMBIENT_T] -= dt
+        if st[S_AMBIENT_T] <= 0.0 {
+            st[S_AMBIENT_T] = 0.12
+            let a = rng01(mut st) * 6.2831855
+            let r = 120.0 + rng01(mut st) * 320.0
+            spawn_particle(mut st, cosf(a) * r, sinf(a) * r, 0.0, -14.0 - rng01(mut st) * 20.0, 1.6, 2.6 + rng01(mut st) * 2.4, if rng01(mut st) < 0.7 { 1.0 } else { 0.0 })
+        }
+        update_particles(mut st, dt)
+        st[S_CAMX] = sinf(st[S_PTIME] * 0.24) * 36.0
+        st[S_CAMY] = cosf(st[S_PTIME] * 0.19) * 30.0
+    } else if st[S_PHASE] == PHASE_LEVEL {
+        update_particles(mut st, dt * 0.35)
+    } else if st[S_PHASE] == PHASE_OVER {
+        st[S_OVER_T] += dt
+        if st[S_WIN] > 0.5 && st[S_OVER_T] < 2.6 && rng01(mut st) < dt * 26.0 {
+            let a = rng01(mut st) * 6.2831855
+            burst(mut st, st[S_PX] + cosf(a) * 90.0, st[S_PY] + sinf(a) * 90.0,
+                16, 210.0, 4.5, if rng01(mut st) < 0.5 { 0.0 } else { 1.0 }, 0.8)
+        }
+        update_enemies(mut st, dt * 0.35, false)
+        update_particles(mut st, dt)
+        update_gems(mut st, dt * 0.4)
+    }
+    // Camera follows the player (title uses its own drift above).
+    if st[S_PHASE] != PHASE_TITLE {
+        let blend = minf(1.0, dt * 5.5)
+        st[S_CAMX] += (st[S_PX] - st[S_CAMX]) * blend
+        st[S_CAMY] += (st[S_PY] - st[S_CAMY]) * blend
+    }
+}
+
+// ---------- exports ----------
+
+@export("game_frame")
+pub fn game_frame(mut fb: [u8], mut st: [f32], w: u32, h: u32, input: u32, dt_ms: u32, seed: u32, best_packed: u32, best_win_packed: u32, tap: u32, joy_vec: u32, joy_base: u32) -> u32 {
+    st[S_VW] = w.to_f32()
+    st[S_VH] = h.to_f32()
+    if joy_vec >= 2147483648 {
+        st[S_JOY_ON] = 1.0
+        st[S_JOY_X] = (((joy_vec / 2048) % 2048).to_f32() - 1000.0) / 1000.0
+        st[S_JOY_Y] = ((joy_vec % 2048).to_f32() - 1000.0) / 1000.0
+        st[S_JOY_BX] = (joy_base / 65536).to_f32() / 1000.0 * w.to_f32()
+        st[S_JOY_BY] = (joy_base % 65536).to_f32() / 1000.0 * h.to_f32()
+    } else {
+        st[S_JOY_ON] = 0.0
+        st[S_JOY_X] = 0.0
+        st[S_JOY_Y] = 0.0
+    }
+    update(mut st, input, dt_ms.to_f32() / 1000.0, seed, best_packed, best_win_packed, tap)
+    render(mut fb, st, w.to_i64(), h.to_i64())
+    let phase = st[S_PHASE].to_u32()
+    let muted = if st[S_MUTED] > 0.5 { 4 } else { 0 }
+    let pulses = st[S_PULSE].to_u32()
+    st[S_PULSE] = 0.0
+    phase + muted + pulses
+}
+
+@export("game_info")
+pub fn game_info(st: [f32], idx: u32) -> u32 {
+    if idx == 0 {
+        clampf(st[S_KILLS], 0.0, 4000000000.0).to_u32()
+    } else if idx == 1 {
+        clampf(st[S_TIME], 0.0, 4000000000.0).to_u32()
+    } else if idx == 2 {
+        st[S_LEVEL].to_u32()
+    } else if idx == 3 {
+        alive_enemies(st).to_u32()
+    } else if idx == 4 {
+        clampf(st[S_HP], 0.0, 100000.0).to_u32()
+    } else if idx == 5 {
+        st[S_PHASE].to_u32()
+    } else if idx == 6 {
+        clampf(st[S_XP], 0.0, 100000.0).to_u32()
+    } else if idx == 7 {
+        clampf(st[S_XPNEXT], 0.0, 100000.0).to_u32()
+    } else if idx == 8 {
+        clampf(st[S_PX] + 10000.0, 0.0, 20000.0).to_u32()
+    } else if idx == 9 {
+        clampf(st[S_PY] + 10000.0, 0.0, 20000.0).to_u32()
+    } else if idx == 10 {
+        st[S_COMBO].to_u32()
+    } else if idx == 11 {
+        let n: u64 = 0
+        let i: u64 = 0
+        while i < P_COUNT {
+            if st[p_idx(i)] > 0.5 { n += 1 }
+            i += 1
+        }
+        n.to_u32()
+    } else if idx == 12 {
+        let n: u64 = 0
+        let i: u64 = 0
+        while i < G_COUNT {
+            if st[g_idx(i)] > 0.5 { n += 1 }
+            i += 1
+        }
+        n.to_u32()
+    } else if idx == 13 {
+        st[S_CHOICE0].to_u32()
+    } else if idx == 14 {
+        st[S_CHOICE1].to_u32()
+    } else if idx == 15 {
+        st[S_CHOICE2].to_u32()
+    } else if idx == 16 {
+        st[S_ORBIT_LVL].to_u32()
+    } else if idx == 17 {
+        st[S_NOVA_LVL].to_u32()
+    } else if idx == 18 {
+        st[S_BOLT_LVL].to_u32()
+    } else if idx == 19 || idx == 20 {
+        let best: i64 = -1
+        let best_d2 = 100000000.0
+        let i: u64 = 0
+        while i < E_COUNT {
+            let b = e_idx(i)
+            if st[b] > 0.5 {
+                let dx = st[b + 1] - st[S_PX]
+                let dy = st[b + 2] - st[S_PY]
+                let d2 = dx * dx + dy * dy
+                if d2 < best_d2 {
+                    best_d2 = d2
+                    best = i.to_i64()
+                }
+            }
+            i += 1
+        }
+        if best < 0 {
+            10000
+        } else if idx == 19 {
+            clampf(st[e_idx(best.to_u64()) + 1] - st[S_PX] + 10000.0, 0.0, 20000.0).to_u32()
+        } else {
+            clampf(st[e_idx(best.to_u64()) + 2] - st[S_PY] + 10000.0, 0.0, 20000.0).to_u32()
+        }
+    } else if idx == 21 {
+        st[S_WIN].to_u32()
+    } else if idx == 22 || idx == 23 {
+        let boss = boss_index(st)
+        if boss < 0 {
+            10000
+        } else if idx == 22 {
+            clampf(st[e_idx(boss.to_u64()) + 1] - st[S_PX] + 10000.0, 0.0, 20000.0).to_u32()
+        } else {
+            clampf(st[e_idx(boss.to_u64()) + 2] - st[S_PY] + 10000.0, 0.0, 20000.0).to_u32()
+        }
+    } else if idx == 24 {
+        let boss = boss_index(st)
+        if boss < 0 { 0 } else { clampf(st[e_idx(boss.to_u64()) + 5], 0.0, 4000000000.0).to_u32() }
+    } else if idx == 25 {
+        let boss = boss_index(st)
+        if boss < 0 { 0 } else { clampf(st[e_idx(boss.to_u64()) + 6], 0.0, 4000000000.0).to_u32() }
+    } else if idx == 26 {
+        st[S_BOSS_MODE].to_u32()
+    } else if idx == 27 {
+        st[S_ENDLESS].to_u32()
+    } else if idx == 28 {
+        clampf(st[S_METER], 0.0, 4000000000.0).to_u32()
+    } else if idx == 29 {
+        st[S_WINS].to_u32()
+    } else if idx == 30 {
+        clampf(st[S_BEST_WIN_T], 0.0, 4000000000.0).to_u32()
+    } else {
+        0
+    }
+}
+
+pub fn main() -> u8 {
+    0
+}
+
+// ---------- tests ----------
+
+test "level curve grows and starts gentle" {
+    assert xp_for_level(1.0) == 4.0
+    assert xp_for_level(2.0) > xp_for_level(1.0)
+    assert xp_for_level(10.0) > xp_for_level(5.0) * 1.8
+    assert xp_for_level(20.0) < 320.0
+}
+
+test "spawn pressure scales with time" {
+    assert spawn_interval(0.0) > 0.9
+    assert spawn_interval(60.0) < spawn_interval(0.0)
+    assert spawn_interval(300.0) >= 0.24
+    assert spawn_batch(0.0) == 1.0
+    assert spawn_batch(200.0) == 4.0
+    assert enemy_hp(0.0, 180.0) > enemy_hp(0.0, 0.0) * 2.2
+    assert enemy_hp(2.0, 0.0) > enemy_hp(0.0, 0.0) * 5.0
+    assert enemy_speed(1.0, 0.0) > enemy_speed(0.0, 0.0)
+    assert enemy_speed(2.0, 0.0) < enemy_speed(0.0, 0.0)
+}
+
+test "weapon upgrades get stronger" {
+    assert bolt_damage(3.0, 1.0) > bolt_damage(1.0, 1.0)
+    assert bolt_interval(5.0) < bolt_interval(1.0)
+    assert bolt_count(1.0) == 1.0
+    assert bolt_count(7.0) == 4.0
+    assert orbit_blades(0.0) == 0.0
+    assert orbit_blades(1.0) == 2.0
+    assert nova_period(4.0) < nova_period(1.0)
+    // A level-1 bolt two-shots a clot, one-shots a parasite.
+    assert bolt_damage(1.0, 1.0) * 2.0 >= enemy_base_hp(0.0)
+    assert bolt_damage(1.0, 1.0) >= enemy_base_hp(1.0)
+}
+
+test "magnet only pulls inside its radius" {
+    assert magnet_accel(200.0, 138.0) == 0.0
+    assert magnet_accel(100.0, 138.0) > 0.0
+    assert magnet_accel(10.0, 138.0) > magnet_accel(90.0, 138.0)
+}
+
+test "boss summoning meter and stats" {
+    assert METER_THRESHOLD > 6000.0 && METER_THRESHOLD < 10000.0
+    assert meter_for_kill(2.0) > meter_for_kill(0.0) * 8.0
+    assert meter_for_kill(0.0) == meter_for_kill(1.0)
+    assert meter_for_gem(10.0) > 0.0 && meter_for_gem(10.0) < meter_for_kill(0.0) * 2.0
+    assert boss_hp(25.0) >= 60000.0 && boss_hp(39.0) <= 110000.0 && boss_hp(39.0) > boss_hp(22.0)
+    assert enemy_radius(BOSS_KIND) > enemy_radius(2.0) * 2.0
+    assert contact_damage(BOSS_KIND) > contact_damage(2.0)
+    // Existing kinds keep their approved values.
+    assert enemy_base_hp(0.0) == 20.0
+    assert enemy_base_hp(1.0) == 12.0
+    assert enemy_base_hp(2.0) == 140.0
+    assert contact_damage(0.0) == 7.0
+    assert contact_damage(2.0) == 15.0
+}
+
+test "hash rng is deterministic and in range" {
+    assert hash01(12345) == hash01(12345)
+    let i: u64 = 0
+    while i < 200 {
+        let v = hash01(i * 7919 + 13)
+        assert v >= 0.0 && v < 1.0
+        i += 1
+    }
+    assert absf(sinf(1.5707963) - 1.0) < 0.002
+    assert absf(sqrtf(144.0) - 12.0) < 0.01
+}

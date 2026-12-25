@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#14060f">
+<title>Transfusion</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: #14060f; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #game {
+    display: block; width: 100vw; height: 100dvh;
+    touch-action: none;
+  }
+  #msg {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #ff8fa3; font: 600 16px system-ui, sans-serif; letter-spacing: .12em;
+    pointer-events: none; text-align: center; padding: 24px;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="msg">LOADING TRANSFUSION</div>
+<script>
+"use strict";
+// Thin shell only: Blood owns all game logic and draws every pixel into a
+// framebuffer in WASM memory. This script copies pixels to the canvas,
+// forwards touch/keyboard input, plays simple WebAudio, and stores the
+// best run.
+const WASM_B64 = "__WASM_BASE64__";
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d", { alpha: false });
+const msg = document.getElementById("msg");
+
+const STATE_FLOATS = 8192;
+const IN_LEFT = 1, IN_RIGHT = 2, IN_UP = 4, IN_DOWN = 8;
+const IN_C1 = 16, IN_C2 = 32, IN_C3 = 64;
+const NO_TAP = 4294967295;
+
+let exports_ = null;
+let fbPtr = 0, fbBytes = 0, statePtr = 0;
+let viewW = 0, viewH = 0, imageData = null;
+let keys = new Set();
+let tapQueue = NO_TAP;
+let joy = null; // {id, baseX, baseY, x, y} in CSS pixels, x/y normalized
+let seed = (Date.now() % 100000000) >>> 0;
+let bestTime = 0, bestKills = 0, wins = 0, bestWinTime = 0, winRecorded = false;
+try {
+  bestTime = parseInt(localStorage.getItem("transfusion_best_time") || "0", 10) || 0;
+  bestKills = parseInt(localStorage.getItem("transfusion_best_kills") || "0", 10) || 0;
+  wins = parseInt(localStorage.getItem("transfusion_wins") || "0", 10) || 0;
+  bestWinTime = parseInt(localStorage.getItem("transfusion_best_win_time") || "0", 10) || 0;
+} catch (e) { bestTime = 0; bestKills = 0; wins = 0; bestWinTime = 0; }
+
+function computeSize() {
+  const cssW = Math.max(280, window.innerWidth);
+  const cssH = Math.max(280, window.innerHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.6);
+  let w = Math.round(cssW * dpr);
+  let h = Math.round(cssH * dpr);
+  const maxPixels = 320000;
+  if (w * h > maxPixels) {
+    const s = Math.sqrt(maxPixels / (w * h));
+    w = Math.max(280, Math.round(w * s));
+    h = Math.max(280, Math.round(h * s));
+  }
+  return [w, h];
+}
+
+function resize() {
+  if (!exports_) return;
+  const [w, h] = computeSize();
+  if (w === viewW && h === viewH && fbPtr) return;
+  if (fbPtr) exports_.blood_free(fbPtr, fbBytes);
+  viewW = w; viewH = h;
+  canvas.width = w; canvas.height = h;
+  fbBytes = w * h * 4;
+  fbPtr = exports_.blood_alloc(fbBytes, 16) >>> 0;
+  imageData = ctx.createImageData(w, h);
+}
+window.addEventListener("resize", resize);
+window.addEventListener("orientationchange", () => setTimeout(resize, 60));
+
+function queueTap(clientX, clientY) {
+  const tx = Math.round(Math.min(1, Math.max(0, clientX / window.innerWidth)) * 1000);
+  const ty = Math.round(Math.min(1, Math.max(0, clientY / window.innerHeight)) * 1000);
+  tapQueue = ((tx << 16) | ty) >>> 0;
+}
+
+// ---- input: floating joystick + taps ----
+canvas.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  canvas.setPointerCapture(e.pointerId);
+  queueTap(e.clientX, e.clientY);
+  if (!joy) {
+    joy = { id: e.pointerId, baseX: e.clientX, baseY: e.clientY, x: 0, y: 0 };
+  }
+  startAudio();
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (joy && e.pointerId === joy.id) {
+    const dx = e.clientX - joy.baseX;
+    const dy = e.clientY - joy.baseY;
+    const dist = Math.hypot(dx, dy);
+    const maxR = 56;
+    if (dist > 6) {
+      const mag = Math.min(1, dist / maxR);
+      joy.x = (dx / dist) * mag;
+      joy.y = (dy / dist) * mag;
+      // Let the base follow when dragging far, so direction stays natural.
+      if (dist > maxR) {
+        joy.baseX = e.clientX - (dx / dist) * maxR;
+        joy.baseY = e.clientY - (dy / dist) * maxR;
+      }
+    } else {
+      joy.x = 0; joy.y = 0;
+    }
+  }
+});
+const endPointer = (e) => { if (joy && e.pointerId === joy.id) joy = null; };
+canvas.addEventListener("pointerup", endPointer);
+canvas.addEventListener("pointercancel", endPointer);
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+window.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  if (["arrowleft", "arrowright", "arrowup", "arrowdown", " "].includes(k)) e.preventDefault();
+  if (k === "enter" && !e.repeat) {
+    queueTap(window.innerWidth / 2, window.innerHeight / 2);
+    startAudio();
+  }
+  keys.add(k);
+});
+window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+
+function keyBits() {
+  let bits = 0;
+  if (keys.has("arrowleft") || keys.has("a")) bits |= IN_LEFT;
+  if (keys.has("arrowright") || keys.has("d")) bits |= IN_RIGHT;
+  if (keys.has("arrowup") || keys.has("w")) bits |= IN_UP;
+  if (keys.has("arrowdown") || keys.has("s")) bits |= IN_DOWN;
+  if (keys.has("1")) bits |= IN_C1;
+  if (keys.has("2")) bits |= IN_C2;
+  if (keys.has("3")) bits |= IN_C3;
+  return bits;
+}
+
+function packJoy() {
+  const j = joy;
+  if (!j) return [0, 0];
+  const jx = Math.round(Math.max(-1, Math.min(1, j.x)) * 1000) + 1000;
+  const jy = Math.round(Math.max(-1, Math.min(1, j.y)) * 1000) + 1000;
+  const vec = (2147483648 + jx * 2048 + jy) >>> 0;
+  const bx = Math.round(Math.min(1, Math.max(0, (j.baseX || window.innerWidth / 2) / window.innerWidth)) * 1000);
+  const by = Math.round(Math.min(1, Math.max(0, (j.baseY || window.innerHeight / 2) / window.innerHeight)) * 1000);
+  return [vec, ((bx << 16) | by) >>> 0];
+}
+
+// ---- audio (shell only, subtle) ----
+let audio = null;
+let lastShoot = 0, lastPickup = 0;
+function startAudio() {
+  if (audio) {
+    if (audio.ctx.state === "suspended") audio.ctx.resume();
+    return;
+  }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const actx = new AC();
+    const master = actx.createGain();
+    master.gain.value = 0.9;
+    master.connect(actx.destination);
+    audio = { ctx: actx, master };
+  } catch (e) { audio = null; }
+}
+function tone(freq, dur, gain, type, slideTo, delay) {
+  if (!audio) return;
+  const t = audio.ctx.currentTime + (delay || 0);
+  const osc = audio.ctx.createOscillator();
+  const g = audio.ctx.createGain();
+  osc.type = type || "sine";
+  osc.frequency.setValueAtTime(freq, t);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(gain, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(g).connect(audio.master);
+  osc.start(t);
+  osc.stop(t + dur + 0.02);
+}
+function noiseBurst(dur, gain, freq) {
+  if (!audio) return;
+  const t = audio.ctx.currentTime;
+  const len = Math.max(1, Math.floor(audio.ctx.sampleRate * dur));
+  const buf = audio.ctx.createBuffer(1, len, audio.ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = audio.ctx.createBufferSource();
+  src.buffer = buf;
+  const filter = audio.ctx.createBiquadFilter();
+  filter.type = "bandpass";
+  filter.frequency.value = freq;
+  filter.Q.value = 0.8;
+  const g = audio.ctx.createGain();
+  g.gain.value = gain;
+  src.connect(filter).connect(g).connect(audio.master);
+  src.start(t);
+}
+function updateAudio(ret) {
+  if (!audio) return;
+  const muted = (ret & 4) !== 0;
+  audio.master.gain.setTargetAtTime(muted ? 0.0 : 0.9, audio.ctx.currentTime, 0.03);
+  if (muted) return;
+  const now = performance.now();
+  if ((ret & 8) && now - lastShoot > 80) { // shoot
+    lastShoot = now;
+    tone(720 + Math.random() * 160, 0.09, 0.028, "triangle", 320);
+  }
+  if ((ret & 16) && now - lastPickup > 45) { // pickup, pitch rises with combo
+    lastPickup = now;
+    const combo = exports_ ? (exports_.game_info(statePtr, STATE_FLOATS, 10) >>> 0) : 0;
+    tone(660 * Math.pow(1.059, Math.min(combo, 18)), 0.11, 0.045, "sine");
+  }
+  if (ret & 32) tone(130, 0.24, 0.2, "sine", 44); // hurt
+  if (ret & 64) { // level up arpeggio
+    tone(523, 0.16, 0.07, "triangle");
+    tone(659, 0.16, 0.07, "triangle", null, 0.09);
+    tone(784, 0.24, 0.08, "triangle", null, 0.18);
+  }
+  if (ret & 128) noiseBurst(0.32, 0.12, 700); // nova
+  if (ret & 256) { // death
+    tone(220, 0.7, 0.16, "sawtooth", 55);
+    noiseBurst(0.4, 0.14, 400);
+  }
+  if (ret & 512) tone(880, 0.18, 0.06, "sine", 1320); // heal
+  if (ret & 1024) { // boss warning / arrival
+    tone(98, 0.5, 0.22, "sawtooth", 65);
+    tone(147, 0.5, 0.14, "sawtooth", 98, 0.12);
+  }
+  if (ret & 2048) { // victory fanfare
+    [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.34, 0.09, "triangle", null, i * 0.13));
+    noiseBurst(0.5, 0.08, 1200);
+  }
+}
+
+// ---- boot + loop ----
+async function boot() {
+  const bin = atob(WASM_B64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  exports_ = instance.exports;
+  if (exports_.__wasm_call_ctors) exports_.__wasm_call_ctors();
+  statePtr = exports_.blood_alloc(STATE_FLOATS * 4, 16) >>> 0;
+  new Float32Array(exports_.memory.buffer, statePtr, STATE_FLOATS).fill(0);
+  resize();
+  msg.style.display = "none";
+  let last = performance.now();
+  document.addEventListener("visibilitychange", () => { last = performance.now(); });
+  const loop = (now) => {
+    requestAnimationFrame(loop);
+    const rawDt = Math.min(50, Math.max(0, now - last));
+    last = now;
+    if (!fbPtr || document.hidden) return;
+    const dtMs = Math.round(rawDt);
+    const tap = tapQueue;
+    tapQueue = NO_TAP;
+    const [joyVec, joyBase] = packJoy();
+    const bestPacked = ((bestKills << 16) | (bestTime & 65535)) >>> 0;
+    const bestWinPacked = ((wins << 16) | (bestWinTime & 65535)) >>> 0;
+    const ret = exports_.game_frame(fbPtr, fbBytes, statePtr, STATE_FLOATS,
+      viewW, viewH, keyBits(), dtMs, seed, bestPacked, bestWinPacked, tap, joyVec, joyBase) >>> 0;
+    const src = new Uint8Array(exports_.memory.buffer, fbPtr, fbBytes);
+    imageData.data.set(src);
+    ctx.putImageData(imageData, 0, 0);
+    updateAudio(ret);
+    if ((ret & 3) !== 3) winRecorded = false;
+    if ((ret & 3) === 3) {
+      const t = exports_.game_info(statePtr, STATE_FLOATS, 1) >>> 0;
+      const k = exports_.game_info(statePtr, STATE_FLOATS, 0) >>> 0;
+      if (t > bestTime || k > bestKills) {
+        bestTime = Math.max(bestTime, t);
+        bestKills = Math.max(bestKills, k);
+        try {
+          localStorage.setItem("transfusion_best_time", String(bestTime));
+          localStorage.setItem("transfusion_best_kills", String(bestKills));
+        } catch (e) {}
+      }
+      const won = (exports_.game_info(statePtr, STATE_FLOATS, 21) >>> 0) === 1;
+      if (won && !winRecorded) {
+        winRecorded = true;
+        wins += 1;
+        if (!bestWinTime || t < bestWinTime) bestWinTime = t;
+        try {
+          localStorage.setItem("transfusion_wins", String(wins));
+          localStorage.setItem("transfusion_best_win_time", String(bestWinTime));
+        } catch (e) {}
+      }
+    }
+  };
+  requestAnimationFrame(loop);
+}
+boot().catch((err) => {
+  msg.textContent = "FAILED TO LOAD: " + err.message;
+  console.error(err);
+});
+
+</script>
+</body>
+</html>
