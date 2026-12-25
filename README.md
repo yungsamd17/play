@@ -1,14 +1,16 @@
-# games
+# play
 
-Small browser games by yungsamd17, hosted at
-[yungsamd17.github.io/games](https://yungsamd17.github.io/games/).
+Small browser games by yungsamd17. The listing page lives on the main
+website at [yungsamd17.github.io/games](https://yungsamd17.github.io/games/);
+each game is hosted here under
+[yungsamd17.github.io/play](https://yungsamd17.github.io/play/).
 
 ## Games
 
 - [Transfusion](transfusion/) - a cute arena survivor written in the
   [Blood](https://blood-lang.org/) programming language and compiled to
   WebAssembly. Play at
-  [yungsamd17.github.io/games/transfusion](https://yungsamd17.github.io/games/transfusion/).
+  [yungsamd17.github.io/play/transfusion](https://yungsamd17.github.io/play/transfusion/).
 
 ## How it works
 
@@ -16,16 +18,28 @@ Each game lives in its own folder. On every push to `main`, GitHub Actions
 runs `scripts/build-site.py`, which discovers game folders, builds each game,
 and deploys the assembled site to GitHub Pages:
 
-- `dist/index.html` - homepage listing every game
+- `dist/games.json` - global manifest of every game (slug, title,
+  description, tags, colours, icon, play and source URLs)
+- `dist/index.html` - redirect to the listing page at
+  [yungsamd17.github.io/games](https://yungsamd17.github.io/games/)
 - `dist/<slug>/index.html` - one built game per folder
+
+The listing page is part of the
+[yungsamd17.github.io](https://github.com/yungsamd17/yungsamd17.github.io)
+repo and fetches
+[games.json](https://yungsamd17.github.io/play/games.json) at runtime, so a
+new game pushed here appears on `/games/` without a website rebuild.
 
 ## Adding a game
 
 1. Create a folder for the game, for example `my-game/`.
 2. Add `my-game/game.json` with `slug`, `title`, `description`, `accent`,
-   `accent2`, and `tags`. The homepage card is generated from this. Tags
-   display in Title Case (for example `Arena Survivor`); write them that
-   way, keeping intentional casing like `WebAssembly`.
+   `accent2`, and `tags`, plus optional `iconBg` and `icon`. The manifest
+   entry is generated from this. Tags display in Title Case (for example
+   `Arena Survivor`); write them that way, keeping intentional casing like
+   `WebAssembly`. The `icon` is structured SVG data (a `viewBox` plus
+   `path`/`circle` shapes with `fill` set to `accent`, `accent2`, `bg`, or a
+   `#rrggbb` colour), never raw markup.
 3. Add `my-game/build.sh` that builds the game into
    `my-game/dist/index.html` as a single self-contained file.
 
@@ -41,11 +55,12 @@ mkdir -p dist
 cp index.html dist/index.html
 ```
 
-Push to `main` and the game appears on the homepage at
-`yungsamd17.github.io/games/<slug>/`. The deploy workflow currently
-installs Blood unconditionally, which is harmless for non-Blood games;
-a game needing another toolchain in CI would need the workflow updated
-to install it.
+Push to `main` and the game is playable at
+`yungsamd17.github.io/play/<slug>/` and listed on
+[yungsamd17.github.io/games](https://yungsamd17.github.io/games/)
+automatically. The deploy workflow currently installs Blood
+unconditionally, which is harmless for non-Blood games; a game needing
+another toolchain in CI would need the workflow updated to install it.
 
 ## Building locally
 

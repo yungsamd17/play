@@ -8,7 +8,7 @@ touch/keyboard input, plays simple WebAudio sounds, and stores the best run
 in `localStorage`.
 
 Play it at
-[yungsamd17.github.io/games/transfusion](https://yungsamd17.github.io/games/transfusion/).
+[yungsamd17.github.io/play/transfusion](https://yungsamd17.github.io/play/transfusion/).
 
 You are a living blood drop in a dark vessel. Clots, parasites and white
 cells swarm you; your weapons fire themselves. Collect the gold cells they
@@ -75,7 +75,7 @@ self-contained file that also works offline.
   pixels (DPR up to 2.25, capped at about 1.05M pixels) and lets the
   browser smooth the final scale.
 - `package.blood` - Blood manifest; declares the FFI export symbols.
-- `game.json` - metadata for the games homepage.
+- `game.json` - metadata for the games manifest (`games.json`), shown on the listing page at yungsamd17.github.io/games/.
 
 Persistent game state lives in a flat `[f32]` buffer allocated by the shell
 (Blood has no mutable globals) and passed to `game_frame` every frame along

@@ -1,12 +1,1 @@
-{
-  "accent": "#ff3355",
-  "accent2": "#ffb300",
-  "description": "A cute arena survivor in Blood. Drag to move; weapons fire themselves.",
-  "slug": "transfusion",
-  "tags": [
-    "Arena Survivor",
-    "Blood",
-    "WebAssembly"
-  ],
-  "title": "Transfusion"
-}
+{"accent":"#ff3355","accent2":"#ffb300","description":"A cute arena survivor in Blood. Drag to move; weapons fire themselves.","icon":{"shapes":[{"d":"M12 2.7c3.2 4.1 6.3 7.9 6.3 11.1a6.3 6.3 0 1 1-12.6 0C5.7 10.6 8.8 6.8 12 2.7Z","fill":"accent","kind":"path"},{"cx":9.7,"cy":14.6,"fill":"bg","kind":"circle","r":1.05},{"cx":14.3,"cy":14.6,"fill":"bg","kind":"circle","r":1.05}],"viewBox":"0 0 24 24"},"slug":"transfusion","tags":["Arena Survivor","Blood","WebAssembly"],"title":"Transfusion"}
