@@ -42,7 +42,11 @@ og:/twitter: meta tags into the built page. A game may ship a
 high-resolution assets/og-icon.svg (self-contained square SVG)
 to use as the card artwork instead of the favicon glyph, or its
 own dist/og.png or meta tags; missing tags
-are filled in, present ones are never duplicated. OG generation
+are filled in, present ones are never duplicated or overridden
+(a game shipping its own og:title keeps it). Injected titles read
+"<title> | Sam @yungsamd17" with og:site_name "Sam @yungsamd17",
+and theme-color is set to the game's accent colour so link
+previews carry the game's colour. OG generation
 needs Node and the root package.json dependencies (sharp, fontkit,
 Inter); the builder runs `npm ci` itself when node_modules is
 missing, so CI needs no workflow change.
@@ -307,14 +311,21 @@ def ensure_meta(game, target):
     """Inject missing OG/Twitter/description meta into the game page.
 
     Tags the game already ships are respected; only missing ones are
-    added, so a custom card or copy is never duplicated or overridden.
+    added, so a custom card or copy is never duplicated or overridden
+    (a game shipping its own og:title keeps it). Injected titles read
+    "<title> | Sam @yungsamd17" with og:site_name "Sam @yungsamd17",
+    matching the main website's link previews. theme-color is the
+    one exception: it is always set to the game's accent colour so
+    preview accent bars carry the game's colour.
     """
     play_url = f"{PLAY_BASE}/{game['slug']}/"
     image_url = f"{PLAY_BASE}/{game['slug']}/og.png"
-    title = html.escape(str(game["title"]), quote=True)
+    title = html.escape(f"{game['title']} | Sam @yungsamd17", quote=True)
     description = html.escape(str(game["description"]), quote=True)
+    accent = html.escape(str(game["accent"]), quote=True)
     wanted = [
         ("name", "description", description),
+        ("property", "og:site_name", "Sam @yungsamd17"),
         ("property", "og:title", title),
         ("property", "og:description", description),
         ("property", "og:type", "website"),
@@ -334,6 +345,13 @@ def ensure_meta(game, target):
         pattern = rf'<meta[^>]+{attr}=["\']{re.escape(key)}["\']'
         if not re.search(pattern, text, re.I):
             missing.append(f'<meta {attr}="{key}" content="{value}">')
+    theme = f'<meta name="theme-color" content="{accent}">'
+    if re.search(r'<meta[^>]+name=["\']theme-color["\'][^>]*>', text, re.I):
+        text = re.sub(r'<meta[^>]+name=["\']theme-color["\'][^>]*>',
+                      theme, text, count=1, flags=re.I)
+        page.write_text(text)
+    else:
+        missing.append(theme)
     if not missing:
         return
     block = "\n".join(missing)

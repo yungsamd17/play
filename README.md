@@ -54,7 +54,11 @@ new game pushed here appears on `/games/` without a website rebuild.
    default; `"ogGlow": true` / `"ogTags": true` in `game.json` opt
    in) and social meta tags. A high-resolution `assets/og-icon.svg`
    in the game folder replaces the favicon glyph as card artwork; a
-   custom `dist/og.png` overrides the generated card.
+   custom `dist/og.png` overrides the generated card. Injected
+   social titles read `<title> | Sam @yungsamd17` with
+   `og:site_name` `Sam @yungsamd17`, `theme-color` is set to the
+   game's `accent` colour, and meta tags a game ships itself are
+   never duplicated or overridden.
 3. Add `my-game/build.sh` that builds the game into
    `my-game/dist/index.html` as a single self-contained file.
 

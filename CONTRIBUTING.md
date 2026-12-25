@@ -49,7 +49,11 @@ new game shows up there automatically once it is pushed here.
    unique element ids, no scripts or external references) and it
    is used as the artwork instead of the favicon glyph. Shipping
    your own `dist/og.png` or meta tags overrides the
-   generated ones; missing meta tags are filled in, never duplicated.
+   generated ones; missing meta tags are filled in, never duplicated
+   or overridden (your own `og:title` stays). Injected titles read
+   `<title> | Sam @yungsamd17` with `og:site_name`
+   `Sam @yungsamd17`, and `theme-color` is set to your game's
+   `accent` colour for link previews.
    Tags display in Title Case, so write them that way, keeping
    intentional casing like `WebAssembly`.
 
