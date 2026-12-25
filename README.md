@@ -70,3 +70,6 @@ python3 scripts/build-site.py
 
 That builds every game and writes the site to `dist/`. Individual games may
 need their own toolchain; see each game's README.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add a game and the commit
+style, and [AGENTS.md](AGENTS.md) for agent-facing repo rules.
