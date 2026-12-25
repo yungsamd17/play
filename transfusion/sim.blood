@@ -89,6 +89,7 @@ pub const S_BOSS_FLOAT_ACC: u64 = 77
 pub const S_METER: u64 = 78
 pub const S_BEST_WIN_T: u64 = 79
 pub const S_WINS: u64 = 80
+pub const S_PAUSED: u64 = 81
 
 // Boss summoning meter: fills from kills (tanks worth much more) plus a
 // little from XP gems collected. No clock trigger, so aggressive play
@@ -133,6 +134,8 @@ pub const IN_C1: u32 = 16
 pub const IN_C2: u32 = 32
 pub const IN_C3: u32 = 64
 pub const IN_ENTER: u32 = 128
+pub const IN_PAUSE: u32 = 256
+pub const IN_MUTE: u32 = 512
 
 pub const PHASE_TITLE: f32 = 0.0
 pub const PHASE_PLAY: f32 = 1.0
@@ -678,6 +681,7 @@ fn clear_entities(mut st: [f32]) {
 
 fn reset_run(mut st: [f32]) {
     clear_entities(mut st)
+    st[S_PAUSED] = 0.0
     st[S_PHASE] = PHASE_PLAY
     st[S_TIME] = 0.0
     st[S_KILLS] = 0.0
@@ -922,9 +926,72 @@ pub fn win_button_rect(i: u64, vw: f32, vh: f32) -> Rect {
     }
 }
 
-pub fn mute_center(vw: f32, vh: f32) -> Rect {
+// Pause overlay layout, shared by tap handling and rendering. The
+// mute / fullscreen / pause chips themselves live in the shell as one
+// aligned column, so they stay put on every screen.
+pub fn pause_panel_rect(vw: f32, vh: f32) -> Rect {
     let u = ui_scale(vw, vh)
-    Rect { x: vw - 34.0 * u, y: 92.0 * u, w: 24.0 * u, h: 24.0 * u }
+    let lw = vw / u
+    let lh = vh / u
+    let pw = minf(lw - 56.0, 380.0)
+    let ph = minf(312.0, lh - 64.0)
+    Rect { x: (lw * 0.5 - pw * 0.5) * u, y: (lh * 0.5 - ph * 0.5) * u, w: pw * u, h: ph * u }
+}
+
+pub fn pause_button_rect(i: u64, vw: f32, vh: f32) -> Rect {
+    let u = ui_scale(vw, vh)
+    let lw = vw / u
+    let p = pause_panel_rect(vw, vh)
+    let py = p.y / u
+    let ph = p.h / u
+    let bw = minf(264.0, lw - 112.0)
+    let bh = 58.0
+    Rect { x: (lw * 0.5 - bw * 0.5) * u, y: (py + ph - 150.0 + i.to_f32() * 72.0) * u, w: bw * u, h: bh * u }
+}
+
+// Back to the title screen from the pause menu. Best stats from the
+// abandoned run are kept (the shell persists them), as are mute and
+// win records; everything run-scoped resets like a fresh boot.
+fn to_title(mut st: [f32]) {
+    if st[S_TIME] > st[S_BEST_T] { st[S_BEST_T] = st[S_TIME] }
+    if st[S_KILLS] > st[S_BEST_K] { st[S_BEST_K] = st[S_KILLS] }
+    clear_entities(mut st)
+    st[S_PAUSED] = 0.0
+    st[S_PHASE] = PHASE_TITLE
+    st[S_TIME] = 0.0
+    st[S_KILLS] = 0.0
+    st[S_LEVEL] = 1.0
+    st[S_XP] = 0.0
+    st[S_XPNEXT] = xp_for_level(1.0)
+    st[S_MAXHP] = 120.0
+    st[S_HP] = 120.0
+    st[S_PX] = 0.0
+    st[S_PY] = 0.0
+    st[S_PVX] = 0.0
+    st[S_PVY] = 0.0
+    st[S_FACE] = -1.5707963
+    st[S_SPEED] = 202.0
+    st[S_DMGMUL] = 1.0
+    st[S_MAGNET] = 138.0
+    st[S_BOLT_LVL] = 1.0
+    st[S_ORBIT_LVL] = 0.0
+    st[S_NOVA_LVL] = 0.0
+    st[S_SHAKE] = 0.0
+    st[S_HURT_T] = 0.0
+    st[S_IFRAME] = 0.0
+    st[S_FLASH] = 0.0
+    st[S_PENDING] = 0.0
+    st[S_CAMX] = 0.0
+    st[S_CAMY] = 0.0
+    st[S_COMBO] = 0.0
+    st[S_COMBO_T] = 0.0
+    st[S_OVER_T] = 0.0
+    st[S_JOY_ON] = 0.0
+    let bi: u64 = 64
+    while bi < 79 {
+        st[bi] = 0.0
+        bi += 1
+    }
 }
 
 // ---------- weapons ----------
@@ -1470,12 +1537,20 @@ fn handle_tap(mut st: [f32], tap: u32) {
     }
     let tx = (tap / 65536).to_f32() / 1000.0 * st[S_VW]
     let ty = (tap % 65536).to_f32() / 1000.0 * st[S_VH]
-    let mc = mute_center(st[S_VW], st[S_VH])
-    let mdx = tx - mc.x
-    let mdy = ty - mc.y
-    let mute_r = 30.0 * ui_scale(st[S_VW], st[S_VH])
-    if mdx * mdx + mdy * mdy < mute_r * mute_r {
-        st[S_MUTED] = if st[S_MUTED] > 0.5 { 0.0 } else { 1.0 }
+    if st[S_PAUSED] > 0.5 {
+        let i: u64 = 0
+        while i < 2 {
+            let r = pause_button_rect(i, st[S_VW], st[S_VH])
+            if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
+                if i == 0 {
+                    st[S_PAUSED] = 0.0
+                } else {
+                    to_title(mut st)
+                }
+                return
+            }
+            i += 1
+        }
         return
     }
     if st[S_PHASE] == PHASE_TITLE {
@@ -1539,6 +1614,21 @@ fn update(mut st: [f32], input: u32, dt_raw: f32, seed: u32, best_packed: u32, b
     let bwins = (best_win_packed / 65536).to_f32()
     if bwins > st[S_WINS] { st[S_WINS] = bwins }
     if bwt > 0.5 && (st[S_BEST_WIN_T] < 0.5 || bwt < st[S_BEST_WIN_T]) { st[S_BEST_WIN_T] = bwt }
+    if (input & IN_MUTE) != 0 {
+        st[S_MUTED] = if st[S_MUTED] > 0.5 { 0.0 } else { 1.0 }
+    }
+    // Pause freezes the whole sim (timer included) over play or the
+    // level-up choice; continuing returns to exactly that screen.
+    if (input & IN_PAUSE) != 0 && (st[S_PHASE] == PHASE_PLAY || st[S_PHASE] == PHASE_LEVEL) {
+        st[S_PAUSED] = if st[S_PAUSED] > 0.5 { 0.0 } else { 1.0 }
+    }
+    if st[S_PAUSED] > 0.5 {
+        handle_tap(mut st, tap)
+        if st[S_PAUSED] > 0.5 && (input & IN_ENTER) != 0 {
+            st[S_PAUSED] = 0.0
+        }
+        return
+    }
     let dt = clampf(dt_raw, 0.0, 0.25)
     st[S_PTIME] += dt
     st[S_SHAKE] = maxf(0.0, st[S_SHAKE] - dt * 16.0)
@@ -1757,6 +1847,12 @@ pub fn game_info(st: [f32], idx: u32) -> u32 {
         st[S_WINS].to_u32()
     } else if idx == 30 {
         clampf(st[S_BEST_WIN_T], 0.0, 4000000000.0).to_u32()
+    } else if idx == 31 {
+        clampf(st[S_BEST_T], 0.0, 4000000000.0).to_u32()
+    } else if idx == 32 {
+        clampf(st[S_BEST_K], 0.0, 4000000000.0).to_u32()
+    } else if idx == 33 {
+        st[S_PAUSED].to_u32()
     } else {
         0
     }
@@ -1862,8 +1958,16 @@ test "ui layout fits every screen size" {
             assert r.y >= p.y && r.y + r.h <= p.y + p.h + 0.5
             b += 1
         }
-        let mc = mute_center(vw, vh)
-        assert mc.x > vw * 0.5 && mc.x < vw && mc.y > 0.0 && mc.y < vh * 0.5
+        let pp = pause_panel_rect(vw, vh)
+        assert pp.x >= 0.0 && pp.y >= 0.0 && pp.x + pp.w <= vw + 0.5 && pp.y + pp.h <= vh + 0.5
+        let pb: u64 = 0
+        while pb < 2 {
+            let r = pause_button_rect(pb, vw, vh)
+            assert r.x >= pp.x - 0.5 && r.x + r.w <= pp.x + pp.w + 0.5
+            assert r.y >= pp.y && r.y + r.h <= pp.y + pp.h + 0.5
+            assert r.h >= 44.0
+            pb += 1
+        }
         k += 1
     }
 }

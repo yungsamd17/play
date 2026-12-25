@@ -26,9 +26,13 @@ fastest win persist in `localStorage` (`transfusion_best_time`,
 ## Controls
 
 - Touch: drag anywhere for a floating joystick; speed follows drag
-  distance. Tap a card to choose an upgrade. Tap the speaker icon to mute. Tap the fullscreen icon below it (or press F) for fullscreen.
+  distance. Tap a card to choose an upgrade. The chip column on the
+  right edge holds mute, fullscreen, and pause (pause shows during a
+  run and on the level-up screen). The pause menu offers Continue and
+  Main Menu.
 - Keyboard: WASD or arrow keys move, 1/2/3 pick an upgrade card, Enter
-  starts/restarts.
+  starts/restarts, Esc or P pauses/continues, F toggles fullscreen,
+  M mutes.
 
 ## Build
 
