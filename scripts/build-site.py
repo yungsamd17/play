@@ -17,6 +17,7 @@ import json
 import re
 import shutil
 import subprocess
+from datetime import date
 import sys
 from pathlib import Path
 
@@ -56,128 +57,377 @@ def build_game(game):
     print(f"   -> dist/{game['slug']}/index.html ({built.stat().st_size} bytes)")
 
 
+def title_case_tag(tag):
+    # Tags display in Title Case. Capitalize all-lowercase words; leave
+    # mixed-case words (WebAssembly, Blood) exactly as authored.
+    return " ".join(
+        word[:1].upper() + word[1:] if word.islower() else word
+        for word in str(tag).split()
+    )
+
+
 def card(game):
     tags = "".join(
-        f'<span class="tag">{html.escape(str(t))}</span>' for t in game["tags"]
+        f'<span class="proj-lang">{html.escape(title_case_tag(t))}</span>'
+        for t in game["tags"]
     )
-    return f"""      <a class="card" href="./{game['slug']}/"
-         style="--accent:{game['accent']};--accent2:{game['accent2']}">
-        <span class="drop" aria-hidden="true"><span class="eye eye-l"></span><span class="eye eye-r"></span></span>
-        <span class="card-body">
-          <span class="card-title">{html.escape(game['title'])}</span>
-          <span class="card-desc">{html.escape(game['description'])}</span>
-          <span class="tags">{tags}</span>
-        </span>
-        <span class="play">Play</span>
-      </a>"""
+    title = html.escape(game["title"])
+    source = f"https://github.com/yungsamd17/games/tree/main/{game['dir'].name}"
+    return f"""      <li class="proj-item" style="--game-accent:{game['accent']};--game-accent2:{game['accent2']}">
+        <a class="proj-overlay" href="./{game['slug']}/" aria-label="Play {title}"></a>
+        <div class="proj-icon-wrap" aria-hidden="true">
+          <svg class="game-drop" viewBox="0 0 24 24" focusable="false"><path d="M12 2.7c3.2 4.1 6.3 7.9 6.3 11.1a6.3 6.3 0 1 1-12.6 0C5.7 10.6 8.8 6.8 12 2.7Z"/><circle class="drop-eye" cx="9.7" cy="14.6" r="1.05"/><circle class="drop-eye" cx="14.3" cy="14.6" r="1.05"/></svg>
+        </div>
+        <div class="proj-content">
+          <h3 class="proj-title">{title}</h3>
+          <div class="proj-links">
+            <a class="proj-link" href="./{game['slug']}/" tabindex="-1" aria-hidden="true">Play<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
+            <a class="proj-link" href="{source}" target="_blank" rel="noopener" aria-label="{title} source on GitHub">GitHub<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg></a>
+          </div>
+          <p class="proj-desc">{html.escape(game['description'])}</p>
+          <div class="proj-meta">{tags}</div>
+        </div>
+      </li>"""
+
+
+# Homepage styling mirrors yungsamd17.github.io (src/styles/global.css):
+# same tokens, fluid clamp spacing, rd-toolbar breadcrumb, proj-item cards.
+# No external assets; the theme choice shares the main site's localStorage
+# key ("theme": system/light/dark), so it carries over on the same origin.
+HOMEPAGE = """<!DOCTYPE html>
+<html lang="en" data-pageglow="off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>games \u00b7 yungsamd17</title>
+<meta name="description" content="A small collection of my browser games, built with whatever fits the idea. Playable anywhere, no install needed.">
+<meta property="og:title" content="games \u00b7 yungsamd17">
+<meta property="og:description" content="A small collection of my browser games, built with whatever fits the idea. Playable anywhere, no install needed.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://yungsamd17.github.io/games/">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e0e10">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#e8e8ec">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23ff8a80' d='M12 2.7c3.2 4.1 6.3 7.9 6.3 11.1a6.3 6.3 0 1 1-12.6 0C5.7 10.6 8.8 6.8 12 2.7Z'/%3E%3C/svg%3E">
+<script>
+  // Before first paint: apply the saved theme (shared with the main site).
+  try {
+    var mode = localStorage.getItem("theme");
+    if (mode !== "light" && mode !== "dark") mode = "system";
+    var dark = mode === "dark" ||
+      (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.dataset.themeMode = mode;
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  } catch (e) {}
+  // Page glow is off in the markup, as on the main site; only an explicit
+  // opt-in there (Extras toggle, same origin) turns it on here.
+  try {
+    if (localStorage.getItem("pageglow") === "on") delete document.documentElement.dataset.pageglow;
+  } catch (e) {}
+</script>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0e0e10;
+    --accent: #ff8a80;
+    --hi: #e8e8ec;
+    --mid: #808088;
+    --lo: #32323a;
+    --item: #a0a0a8;
+    --rd-surf: color-mix(in oklab, var(--hi) 4%, transparent);
+    /* Fluid spacing interpolated 384px -> 720px, as on the main site. */
+    --pad-x: clamp(16px, calc(11.43px + 1.19vw), 20px);
+    --toolbar-pad-top: clamp(12px, calc(7.43px + 1.19vw), 16px);
+    --page-pad-bottom: clamp(64px, calc(27.43px + 9.52vw), 96px);
+    --footer-pad-top: clamp(20px, calc(15.43px + 1.19vw), 24px);
+    --footer-pad-bottom: clamp(32px, calc(13.71px + 4.76vw), 48px);
+    --card-icon-size: clamp(42px, calc(35.14px + 1.79vw), 48px);
+    --card-icon-radius: clamp(11px, calc(9.86px + .3vw), 12px);
+    --card-gap: clamp(10px, calc(7.71px + .6vw), 12px);
+    --toolbar-control-size: clamp(24px, calc(48px - 3.33vw), 32px);
+    --toolbar-highlight: color-mix(in oklab, var(--hi) 8%, transparent);
+    --toolbar-press: color-mix(in oklab, var(--hi) 14%, transparent);
+  }
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg: #e8e8ec;
+    --hi: #1a1a1a;
+    --mid: #62626a;
+    --lo: #c8c8d0;
+    --item: #4a4a4a;
+    /* translucent white reads as a card surface on light, --hi muddies it */
+    --rd-surf: color-mix(in oklab, #fff 72%, transparent);
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme]) {
+      color-scheme: light;
+      --bg: #e8e8ec;
+      --hi: #1a1a1a;
+      --mid: #6a6a72;
+      --lo: #c8c8d0;
+      --item: #4a4a4a;
+      --rd-surf: color-mix(in oklab, #fff 72%, transparent);
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html { height: 100%; background: var(--bg); }
+  body {
+    margin: 0;
+    background: var(--bg);
+    background-image: radial-gradient(ellipse at 50% 0%, rgba(255, 138, 128, .04) 0%, transparent 60%);
+    color: var(--hi);
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px;
+    min-height: 100svh;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color .2s, color .2s;
+    display: flex;
+    flex-direction: column;
+  }
+  html[data-pageglow="off"] body { background-image: none; }
+  a:focus-visible, button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  ::selection { background: color-mix(in oklab, var(--accent) 50%, transparent); }
+  .skip-link {
+    position: absolute; top: -100%; left: 0; z-index: 1000;
+    background: var(--accent); color: var(--bg);
+    padding: 8px 16px; text-decoration: none; font-size: .86rem;
+  }
+  .skip-link:focus { top: 0; }
+  @keyframes fadein-top {
+    from { opacity: 0; transform: translateY(-16px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .page > * { animation: fadein-top .6s cubic-bezier(.16, 1, .3, 1) backwards; }
+  .page > *:nth-child(2) { animation-delay: .05s; }
+  .page > *:nth-child(3) { animation-delay: .1s; }
+  @media (prefers-reduced-motion: reduce) {
+    .page > * { animation: none; }
+    .proj-item { transition: none; }
+  }
+
+  /* toolbar / breadcrumb */
+  .rd-toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; width: 100%; max-width: 720px; margin: 0 auto;
+    padding: var(--toolbar-pad-top) var(--pad-x) var(--pad-x);
+  }
+  .rd-crumb { font-size: 13px; user-select: none; }
+  .rd-crumb ol {
+    display: flex; align-items: center; gap: 6px;
+    list-style: none; margin: 0; padding: 0;
+  }
+  .rd-crumb ol > li { display: flex; align-items: center; }
+  .rd-crumb-home, .rd-crumb-current {
+    display: inline-flex; align-items: center;
+    min-height: var(--toolbar-control-size);
+    margin-inline: -4px; padding: 0 4px; border-radius: 5px;
+    transition: color .15s, background-color .15s;
+  }
+  .rd-crumb-home { color: var(--mid); font-weight: 500; text-decoration: none; }
+  .rd-crumb-current { color: var(--hi); font-weight: 600; }
+  .rd-crumb-sep { color: color-mix(in oklab, var(--mid) 55%, transparent); }
+  .theme-toggle {
+    background: none; border: none; color: var(--item); cursor: pointer;
+    width: var(--toolbar-control-size); height: var(--toolbar-control-size);
+    display: flex; align-items: center; justify-content: center;
+    padding: 0; border-radius: 5px;
+    transition: color .15s, background-color .15s;
+  }
+  .theme-icon { display: none; place-items: center; }
+  html:not([data-theme-mode]) .theme-icon-system,
+  html[data-theme-mode="system"] .theme-icon-system { display: grid; }
+  html[data-theme-mode="light"] .theme-icon-light { display: grid; }
+  html[data-theme-mode="dark"] .theme-icon-dark { display: grid; }
+  @media (hover: hover) {
+    .rd-crumb-home:hover, .theme-toggle:hover {
+      color: var(--hi); background-color: var(--toolbar-highlight);
+    }
+  }
+  .rd-crumb-home:active, .theme-toggle:active {
+    color: var(--hi); background-color: var(--toolbar-press);
+  }
+
+  /* page shell */
+  .page {
+    width: 100%; max-width: 720px; margin: 0 auto; flex: 1;
+    padding: 0 var(--pad-x) var(--page-pad-bottom);
+  }
+  .proj-hero { margin-bottom: 32px; }
+  h1 {
+    margin: 0; font-weight: 600; line-height: 1; color: var(--hi);
+    font-size: clamp(1.7rem, 5vw, 2.1rem); letter-spacing: -.035em;
+  }
+  .proj-hero-desc {
+    max-width: 46ch; margin: 10px 0 0;
+    color: var(--mid); font-size: .9rem; font-weight: 300; line-height: 1.6;
+    text-wrap: pretty;
+  }
+  .rd-head {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    margin: 0 0 10px;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: 11px; font-weight: 400; letter-spacing: .06em;
+    text-transform: lowercase; color: var(--mid);
+  }
+  .rd-head-sep { color: color-mix(in oklab, var(--mid) 55%, transparent); user-select: none; }
+  .rd-head-total { font-variant-numeric: tabular-nums; }
+
+  /* project cards */
+  .proj-grid {
+    display: grid; grid-template-columns: 1fr; gap: 10px;
+    list-style: none; margin: 0; padding: 0;
+  }
+  @media (min-width: 620px) {
+    .proj-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .proj-item {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--card-icon-size) minmax(0, 1fr);
+    align-items: start; gap: var(--card-gap);
+    overflow: hidden; padding: 13px; border-radius: 16px;
+    border: 0; color: var(--mid);
+    background-color: var(--rd-surf);
+    background-image:
+      radial-gradient(237px circle at 17% -35%,
+        color-mix(in oklab, var(--game-accent) 16%, transparent), transparent 72%),
+      radial-gradient(120px circle at 100% 100%,
+        color-mix(in oklab, var(--game-accent) 5%, transparent), transparent 70%);
+    transition: scale .12s;
+  }
+  .proj-item:active:not(:has(.proj-link:active)) { scale: .98; }
+  .proj-overlay {
+    position: absolute; inset: 0; z-index: 1; border-radius: inherit;
+  }
+  /* inset: the card's overflow:hidden would clip an outside ring */
+  .proj-overlay:focus-visible { outline-offset: -2px; border-radius: 16px; }
+  .proj-icon-wrap {
+    display: grid; place-items: center;
+    width: var(--card-icon-size); height: var(--card-icon-size);
+    border-radius: var(--card-icon-radius); overflow: hidden;
+    background: color-mix(in oklab, var(--game-accent) 16%, transparent);
+  }
+  .game-drop { width: 58%; height: 58%; fill: var(--game-accent); }
+  .game-drop .drop-eye { fill: var(--bg); }
+  .proj-content {
+    display: flex; flex-wrap: wrap; align-items: baseline;
+    gap: 5px 8px; min-width: 0;
+  }
+  .proj-title {
+    flex: 1 1 auto; min-width: 0; margin: 0; padding: 2px 0;
+    font-size: .95rem; font-weight: 600; color: var(--hi);
+  }
+  .proj-desc {
+    flex: 1 1 100%;
+    display: -webkit-box; overflow: hidden; margin: 0;
+    color: var(--mid); font-size: .8rem; font-weight: 300; line-height: 1.5;
+    -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    text-wrap: pretty;
+  }
+  .proj-meta {
+    flex: 1 1 100%;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+  }
+  .proj-lang {
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 0; border-radius: 6px; padding: 3px 8px;
+    background: color-mix(in oklab, var(--hi) 6%, transparent);
+    color: var(--mid); font-size: .62rem; font-weight: 500;
+    line-height: 1; letter-spacing: .04em;
+  }
+  .proj-links {
+    position: relative; z-index: 2;
+    display: flex; align-items: baseline; gap: 10px; margin-left: auto;
+  }
+  .proj-link {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 5px 0; margin: -5px 0;
+    color: var(--mid); font-size: .7rem; font-weight: 500; line-height: 1.2;
+    text-decoration: none; white-space: nowrap;
+    transition: scale .12s;
+  }
+  .proj-link:hover, .proj-link:focus-visible, .proj-link:active { color: var(--mid); }
+  .proj-link:active { scale: .94; }
+  .proj-link svg { flex-shrink: 0; }
+
+  /* footer */
+  .site-footer {
+    width: 100%; max-width: 720px; margin: 0 auto;
+    padding: var(--footer-pad-top) var(--pad-x) var(--footer-pad-bottom);
+    font-size: .72rem; color: var(--mid); letter-spacing: .03em;
+  }
+  .site-footer a { color: inherit; text-decoration: none; }
+  .site-footer a:hover { color: var(--hi); }
+</style>
+</head>
+<body>
+<a href="#main" class="skip-link">Skip to content</a>
+<header class="rd-toolbar">
+  <nav class="rd-crumb" aria-label="Breadcrumb">
+    <ol>
+      <li><a class="rd-crumb-home" href="https://yungsamd17.github.io/">yungsamd17</a></li>
+      <li class="rd-crumb-sep" aria-hidden="true">/</li>
+      <li><span class="rd-crumb-current" aria-current="page">games</span></li>
+    </ol>
+  </nav>
+  <button type="button" class="theme-toggle" data-theme-toggle aria-label="Theme: system" title="Theme">
+    <span class="theme-icon theme-icon-system"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg></span>
+    <span class="theme-icon theme-icon-light"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v2"/><path d="M12 19v2"/><path d="m5.6 5.6 1.4 1.4"/><path d="m17 17 1.4 1.4"/><path d="M3 12h2"/><path d="M19 12h2"/><path d="m5.6 18.4 1.4-1.4"/><path d="m17 7 1.4-1.4"/><circle cx="12" cy="12" r="4"/></svg></span>
+    <span class="theme-icon theme-icon-dark"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></span>
+  </button>
+</header>
+<main id="main" class="page">
+  <div class="proj-hero">
+    <h1>games</h1>
+    <p class="proj-hero-desc">A small collection of my browser games, built with whatever fits the idea. Playable anywhere, no install needed.</p>
+  </div>
+  <h2 class="rd-head"><span>games</span><span class="rd-head-sep" aria-hidden="true">/</span><span class="rd-head-total">__COUNT__</span></h2>
+  <ul class="proj-grid">
+__CARDS__
+  </ul>
+</main>
+<footer class="site-footer">
+  <span>\u00a9 2023-__YEAR__ <a href="https://yungsamd17.github.io/">yungsamd17</a> \u00b7 <a href="https://github.com/yungsamd17/games">Source on GitHub</a></span>
+</footer>
+<script>
+  (function () {
+    var modes = ["system", "light", "dark"];
+    var root = document.documentElement;
+    var toggle = document.querySelector("[data-theme-toggle]");
+    function apply(mode) {
+      var dark = mode === "dark" ||
+        (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+      root.dataset.themeMode = mode;
+      root.dataset.theme = dark ? "dark" : "light";
+      toggle.setAttribute("aria-label", "Theme: " + mode);
+    }
+    apply(modes.indexOf(root.dataset.themeMode) >= 0 ? root.dataset.themeMode : "system");
+    toggle.addEventListener("click", function () {
+      var next = modes[(modes.indexOf(root.dataset.themeMode) + 1) % modes.length];
+      apply(next);
+      try { localStorage.setItem("theme", next); } catch (e) {}
+    });
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () {
+      if (root.dataset.themeMode === "system") apply("system");
+    });
+  })();
+</script>
+</body>
+</html>
+"""
 
 
 def homepage(games):
     cards = "\n".join(card(g) for g in games)
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>games · yungsamd17</title>
-<meta name="description" content="Small browser games by yungsamd17.">
-<style>
-  * {{ box-sizing: border-box; margin: 0; }}
-  body {{
-    min-height: 100dvh;
-    background:
-      radial-gradient(60rem 40rem at 50% -10%, #3d0a24 0%, transparent 60%),
-      radial-gradient(40rem 30rem at 90% 110%, #2a0a2e 0%, transparent 60%),
-      #150510;
-    color: #ffe9ee;
-    font-family: ui-rounded, "Segoe UI", system-ui, -apple-system, sans-serif;
-    padding: 2.5rem 1.25rem 2rem;
-  }}
-  main {{ max-width: 44rem; margin: 0 auto; }}
-  header {{ text-align: center; margin-bottom: 2.25rem; }}
-  .hero-drop {{
-    width: 4.5rem; height: 4.5rem; margin: 0 auto 1rem;
-    background: radial-gradient(circle at 35% 30%, #ff7a8f, #ff3355 55%, #c40e35);
-    border-radius: 0 50% 50% 50%;
-    transform: rotate(45deg);
-    box-shadow: 0 0 3rem rgba(255, 51, 85, .45);
-    position: relative;
-  }}
-  .hero-drop .eye {{
-    position: absolute; width: .45rem; height: .45rem; border-radius: 50%;
-    background: #2a0512;
-  }}
-  .hero-drop .eye-l {{ left: 38%; top: 52%; }}
-  .hero-drop .eye-r {{ left: 58%; top: 52%; }}
-  h1 {{ font-size: 2.6rem; letter-spacing: .02em; }}
-  h1 .by {{ color: #ff8fa3; font-size: 1.1rem; display: block; margin-top: .35rem; letter-spacing: .18em; text-transform: uppercase; }}
-  .grid {{ display: grid; gap: 1rem; }}
-  .card {{
-    display: flex; align-items: center; gap: 1.1rem;
-    background: rgba(255, 233, 238, .05);
-    border: 1px solid rgba(255, 143, 163, .25);
-    border-radius: 1.4rem;
-    padding: 1.25rem;
-    color: inherit; text-decoration: none;
-    transition: transform .15s ease, border-color .15s ease, background .15s ease;
-  }}
-  .card:hover, .card:focus-visible {{
-    transform: translateY(-2px);
-    border-color: var(--accent);
-    background: rgba(255, 233, 238, .09);
-  }}
-  .card .drop {{
-    flex: none; width: 3.4rem; height: 3.4rem; position: relative;
-    background: radial-gradient(circle at 35% 30%, var(--accent2), var(--accent) 60%);
-    border-radius: 0 50% 50% 50%;
-    transform: rotate(45deg);
-    box-shadow: 0 0 1.6rem color-mix(in srgb, var(--accent) 55%, transparent);
-  }}
-  .card .drop .eye {{
-    position: absolute; width: .34rem; height: .34rem; border-radius: 50%;
-    background: #2a0512;
-  }}
-  .card .drop .eye-l {{ left: 38%; top: 52%; }}
-  .card .drop .eye-r {{ left: 58%; top: 52%; }}
-  .card-body {{ display: grid; gap: .35rem; flex: 1; min-width: 0; }}
-  .card-title {{ font-size: 1.45rem; font-weight: 800; }}
-  .card-desc {{ color: #e8b7c2; line-height: 1.45; }}
-  .tags {{ display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .25rem; }}
-  .tag {{
-    font-size: .72rem; letter-spacing: .08em; text-transform: uppercase;
-    color: var(--accent2);
-    border: 1px solid color-mix(in srgb, var(--accent2) 45%, transparent);
-    border-radius: 999px; padding: .15rem .55rem;
-  }}
-  .play {{
-    flex: none; font-weight: 800; color: #2a0512;
-    background: linear-gradient(180deg, var(--accent2), var(--accent));
-    border-radius: 999px; padding: .65rem 1.3rem;
-  }}
-  footer {{ text-align: center; margin-top: 2.5rem; color: #b98a96; font-size: .9rem; }}
-  footer a {{ color: #ff8fa3; }}
-  @media (max-width: 30rem) {{
-    .card {{ flex-wrap: wrap; }}
-    .play {{ margin-left: auto; }}
-  }}
-</style>
-</head>
-<body>
-<main>
-  <header>
-    <div class="hero-drop" aria-hidden="true"><span class="eye eye-l"></span><span class="eye eye-r"></span></div>
-    <h1>games<span class="by">by yungsamd17</span></h1>
-  </header>
-  <div class="grid">
-{cards}
-  </div>
-  <footer>
-    Source on <a href="https://github.com/yungsamd17/games">GitHub</a>
-  </footer>
-</main>
-</body>
-</html>
-"""
+    return (
+        HOMEPAGE.replace("__CARDS__", cards)
+        .replace("__COUNT__", str(len(games)))
+        .replace("__YEAR__", str(date.today().year))
+    )
 
 
 def main():

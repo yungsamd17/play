@@ -1,1 +1,12 @@
-{"accent":"#ff3355","accent2":"#ffb300","description":"A cute arena survivor written in Blood. Drag to move, weapons fire themselves, level up, and survive the swarm.","slug":"transfusion","tags":["arena survivor","Blood","WebAssembly"],"title":"Transfusion"}
+{
+  "accent": "#ff3355",
+  "accent2": "#ffb300",
+  "description": "A cute arena survivor in Blood. Drag to move; weapons fire themselves.",
+  "slug": "transfusion",
+  "tags": [
+    "Arena Survivor",
+    "Blood",
+    "WebAssembly"
+  ],
+  "title": "Transfusion"
+}

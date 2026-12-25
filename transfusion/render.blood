@@ -24,99 +24,214 @@ fn w2s(v: View, wx: f32, wy: f32) -> Pt {
 }
 
 // ---------- pixel primitives ----------
+// Span-based software rasterizer with analytic edge coverage: interiors
+// are filled as fast horizontal spans and only edge pixels pay for
+// anti-aliasing, so rounded rects, circles, rings, capsules and text all
+// get smooth edges without supersampling the whole frame. Alpha is
+// 0..255 everywhere; blending uses a 0..256 scale so opaque stays exact.
 
-fn px(mut fb: [u8], w: i64, h: i64, x: i64, y: i64, color: u32) {
-    if x < 0 || y < 0 || x >= w || y >= h {
+@derive(Copy)
+struct Span {
+    lo: f32
+    hi: f32
+    cov: f32
+}
+
+fn ceilf(x: f32) -> f32 {
+    -floorf(-x)
+}
+
+@overflow(wrap)
+fn blend_px(mut fb: [u8], w: i64, h: i64, x: i64, y: i64, cr: u64, cg: u64, cb: u64, alpha: u64) {
+    if alpha == 0 || x < 0 || y < 0 || x >= w || y >= h {
         return
     }
     let i = (y * w + x).to_u64() * 4
-    fb[i] = (color >> 16).to_u8()
-    fb[i + 1] = (color >> 8).to_u8()
-    fb[i + 2] = color.to_u8()
+    if alpha >= 255 {
+        fb[i] = cr.to_u8()
+        fb[i + 1] = cg.to_u8()
+        fb[i + 2] = cb.to_u8()
+    } else {
+        let a = (alpha + (alpha >> 7)).to_u32()
+        let ia = 256 - a
+        fb[i] = ((cr.to_u32() * a + fb[i].to_u32() * ia) >> 8).to_u8()
+        fb[i + 1] = ((cg.to_u32() * a + fb[i + 1].to_u32() * ia) >> 8).to_u8()
+        fb[i + 2] = ((cb.to_u32() * a + fb[i + 2].to_u32() * ia) >> 8).to_u8()
+    }
     fb[i + 3] = 255
 }
 
+// One scanline from x0 to x1 (float edges) on row y. Fully covered
+// interior pixels take the fast loop; partial edge pixels blend by
+// their coverage fraction.
+@overflow(wrap)
+fn span_fill(mut fb: [u8], w: i64, h: i64, y: i64, x0_in: f32, x1_in: f32, color: u32, alpha: u64) {
+    if alpha == 0 || y < 0 || y >= h {
+        return
+    }
+    let x0 = maxf(x0_in, 0.0)
+    let x1 = minf(x1_in, w.to_f32())
+    if x1 <= x0 {
+        return
+    }
+    let cr = color >> 16
+    let cg = (color >> 8) & 255
+    let cb = color & 255
+    let ix0 = ceilf(x0).to_i64()
+    let ix1 = floorf(x1).to_i64()
+    if ix1 > ix0 {
+        // Left partial pixel.
+        if x0 < ix0.to_f32() - 0.001 {
+            let cov = ix0.to_f32() - x0
+            blend_px(mut fb, w, h, ix0 - 1, y, cr.to_u64(), cg.to_u64(), cb.to_u64(), (alpha.to_f32() * cov + 0.5).to_u64())
+        }
+        // Interior span.
+        let i = (y * w + ix0).to_u64() * 4
+        let i_end = (y * w + ix1).to_u64() * 4
+        if alpha >= 255 {
+            let r8 = cr.to_u8()
+            let g8 = cg.to_u8()
+            let b8 = cb.to_u8()
+            while i < i_end {
+                fb[i] = r8
+                fb[i + 1] = g8
+                fb[i + 2] = b8
+                fb[i + 3] = 255
+                i += 4
+            }
+        } else {
+            let a = (alpha + (alpha >> 7)).to_u32()
+            let ia = 256 - a
+            let pr = cr * a
+            let pg = cg * a
+            let pb = cb * a
+            while i < i_end {
+                fb[i] = ((pr + fb[i].to_u32() * ia) >> 8).to_u8()
+                fb[i + 1] = ((pg + fb[i + 1].to_u32() * ia) >> 8).to_u8()
+                fb[i + 2] = ((pb + fb[i + 2].to_u32() * ia) >> 8).to_u8()
+                fb[i + 3] = 255
+                i += 4
+            }
+        }
+        // Right partial pixel.
+        if x1 > ix1.to_f32() + 0.001 {
+            let cov = x1 - ix1.to_f32()
+            blend_px(mut fb, w, h, ix1, y, cr.to_u64(), cg.to_u64(), cb.to_u64(), (alpha.to_f32() * cov + 0.5).to_u64())
+        }
+    } else {
+        // Narrow span inside one or two pixels: blend by coverage.
+        let p = floorf(x0).to_i64()
+        let cov_l = minf(x1, p.to_f32() + 1.0) - x0
+        if cov_l > 0.001 {
+            blend_px(mut fb, w, h, p, y, cr.to_u64(), cg.to_u64(), cb.to_u64(), (alpha.to_f32() * cov_l + 0.5).to_u64())
+        }
+        if x1 > p.to_f32() + 1.001 {
+            let cov_r = x1 - (p.to_f32() + 1.0)
+            blend_px(mut fb, w, h, p + 1, y, cr.to_u64(), cg.to_u64(), cb.to_u64(), (alpha.to_f32() * cov_r + 0.5).to_u64())
+        }
+    }
+}
+
 fn fill_rect(mut fb: [u8], w: i64, h: i64, x: i64, y: i64, rw: i64, rh: i64, color: u32, alpha: u64) {
-    let x0 = if x < 0 { 0 } else { x }
     let y0 = if y < 0 { 0 } else { y }
-    let x1 = if x + rw > w { w } else { x + rw }
     let y1 = if y + rh > h { h } else { y + rh }
-    let cr = (color >> 16).to_u8()
-    let cg = (color >> 8).to_u8()
-    let cb = color.to_u8()
     let yy = y0
     while yy < y1 {
-        let xx = x0
-        while xx < x1 {
-            if alpha >= 255 {
-                let i = (yy * w + xx).to_u64() * 4
-                fb[i] = cr
-                fb[i + 1] = cg
-                fb[i + 2] = cb
-                fb[i + 3] = 255
-            } else {
-                let i = (yy * w + xx).to_u64() * 4
-                let a = alpha.to_u32()
-                let ia = 255 - a
-                fb[i] = ((cr.to_u32() * a + fb[i].to_u32() * ia) >> 8).to_u8()
-                fb[i + 1] = ((cg.to_u32() * a + fb[i + 1].to_u32() * ia) >> 8).to_u8()
-                fb[i + 2] = ((cb.to_u32() * a + fb[i + 2].to_u32() * ia) >> 8).to_u8()
-                fb[i + 3] = 255
-            }
-            xx += 1
+        span_fill(mut fb, w, h, yy, x.to_f32(), (x + rw).to_f32(), color, alpha)
+        yy += 1
+    }
+}
+
+// Float rect with anti-aliased edges on all four sides.
+fn fill_rect_f(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, color: u32, alpha: u64) {
+    if rw <= 0.0 || rh <= 0.0 || alpha == 0 {
+        return
+    }
+    let y_start = floorf(y).to_i64()
+    let y_end = ceilf(y + rh).to_i64() - 1
+    let yy = if y_start < 0 { 0 } else { y_start }
+    let y_last = if y_end >= h { h - 1 } else { y_end }
+    while yy <= y_last {
+        let py = yy.to_f32() + 0.5
+        let cov = clampf(minf(py - y, y + rh - py) + 0.5, 0.0, 1.0)
+        if cov > 0.001 {
+            span_fill(mut fb, w, h, yy, x, x + rw, color, (alpha.to_f32() * cov + 0.5).to_u64())
         }
         yy += 1
     }
 }
 
 fn fill_circle(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, r: f32, color: u32, alpha: u64) {
-    if r < 0.4 {
+    if r < 0.25 || alpha == 0 {
         return
     }
-    let y0 = floorf(cy - r).to_i64()
-    let y1 = floorf(cy + r).to_i64()
-    let yy = if y0 < 0 { 0 } else { y0 }
-    let y_end = if y1 >= h { h - 1 } else { y1 }
-    while yy <= y_end {
+    let y_start = floorf(cy - r).to_i64()
+    let y_end = ceilf(cy + r).to_i64() - 1
+    let yy = if y_start < 0 { 0 } else { y_start }
+    let y_last = if y_end >= h { h - 1 } else { y_end }
+    let r2 = r * r
+    while yy <= y_last {
         let dy = yy.to_f32() + 0.5 - cy
-        let rem = r * r - dy * dy
-        if rem > 0.0 {
-            let dx = sqrtf(rem)
-            fill_rect(mut fb, w, h, floorf(cx - dx).to_i64(), yy, (dx * 2.0 + 1.0).to_i64(), 1, color, alpha)
+        let ady = absf(dy)
+        if ady < r + 0.5 {
+            let dx = if ady < r { sqrtf(r2 - dy * dy) } else { 0.0 }
+            let cov = clampf(r - ady + 0.5, 0.0, 1.0)
+            span_fill(mut fb, w, h, yy, cx - dx, cx + dx, color, (alpha.to_f32() * cov + 0.5).to_u64())
         }
         yy += 1
     }
 }
 
 fn fill_ellipse(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, rx: f32, ry: f32, color: u32, alpha: u64) {
-    if rx < 0.4 || ry < 0.4 {
+    if rx < 0.25 || ry < 0.25 || alpha == 0 {
         return
     }
-    let y0 = floorf(cy - ry).to_i64()
-    let y1 = floorf(cy + ry).to_i64()
-    let yy = if y0 < 0 { 0 } else { y0 }
-    let y_end = if y1 >= h { h - 1 } else { y1 }
-    while yy <= y_end {
-        let t = (yy.to_f32() + 0.5 - cy) / ry
-        let rem = 1.0 - t * t
-        if rem > 0.0 {
-            let dx = rx * sqrtf(rem)
-            fill_rect(mut fb, w, h, floorf(cx - dx).to_i64(), yy, (dx * 2.0 + 1.0).to_i64(), 1, color, alpha)
+    let y_start = floorf(cy - ry).to_i64()
+    let y_end = ceilf(cy + ry).to_i64() - 1
+    let yy = if y_start < 0 { 0 } else { y_start }
+    let y_last = if y_end >= h { h - 1 } else { y_end }
+    while yy <= y_last {
+        let dy = yy.to_f32() + 0.5 - cy
+        let ady = absf(dy)
+        if ady < ry + 0.5 {
+            let t = dy / ry
+            let rem = 1.0 - t * t
+            let dx = if rem > 0.0 { rx * sqrtf(rem) } else { 0.0 }
+            let cov = clampf(ry - ady + 0.5, 0.0, 1.0)
+            span_fill(mut fb, w, h, yy, cx - dx, cx + dx, color, (alpha.to_f32() * cov + 0.5).to_u64())
         }
         yy += 1
     }
 }
 
+// Annulus scanline: two spans per row (one where the hole closes),
+// instead of stamping hundreds of circles around the circumference.
 fn ring(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, r: f32, thick: f32, color: u32, alpha: u64) {
-    if r < 1.0 {
+    if r < 0.5 || thick <= 0.0 || alpha == 0 {
         return
     }
-    let steps = clampf(r * 2.8, 28.0, 1600.0).to_u64()
-    let i: u64 = 0
-    while i < steps {
-        let a = i.to_f32() / steps.to_f32() * 6.2831855
-        fill_circle(mut fb, w, h, cx + cosf(a) * r, cy + sinf(a) * r, thick * 0.5, color, alpha)
-        i += 1
+    let ro = r + thick * 0.5
+    let ri = maxf(0.0, r - thick * 0.5)
+    let y_start = floorf(cy - ro).to_i64()
+    let y_end = ceilf(cy + ro).to_i64() - 1
+    let yy = if y_start < 0 { 0 } else { y_start }
+    let y_last = if y_end >= h { h - 1 } else { y_end }
+    while yy <= y_last {
+        let dy = yy.to_f32() + 0.5 - cy
+        let ady = absf(dy)
+        if ady < ro + 0.5 {
+            let dxo = if ady < ro { sqrtf(ro * ro - dy * dy) } else { 0.0 }
+            let cov = clampf(ro - ady + 0.5, 0.0, 1.0)
+            let a = (alpha.to_f32() * cov + 0.5).to_u64()
+            if ri > 0.0 && ady < ri {
+                let dxi = sqrtf(ri * ri - dy * dy)
+                span_fill(mut fb, w, h, yy, cx - dxo, cx - dxi, color, a)
+                span_fill(mut fb, w, h, yy, cx + dxi, cx + dxo, color, a)
+            } else {
+                span_fill(mut fb, w, h, yy, cx - dxo, cx + dxo, color, a)
+            }
+        }
+        yy += 1
     }
 }
 
@@ -127,24 +242,26 @@ fn tri(mut fb: [u8], w: i64, h: i64, a0: Pt, b0: Pt, c0: Pt, color: u32, alpha: 
     if b.y < a.y { let t = a; a = b; b = t }
     if c.y < a.y { let t = a; a = c; c = t }
     if c.y < b.y { let t = b; b = c; c = t }
-    if c.y - a.y < 0.001 {
+    if c.y - a.y < 0.001 || alpha == 0 {
         return
     }
-    let y_start = if floorf(a.y).to_i64() < 0 { 0 } else { floorf(a.y).to_i64() }
-    let y_end = if floorf(c.y).to_i64() >= h { h - 1 } else { floorf(c.y).to_i64() }
-    let yy = y_start
-    while yy <= y_end {
+    let y_start = floorf(a.y).to_i64()
+    let y_end = ceilf(c.y).to_i64() - 1
+    let yy = if y_start < 0 { 0 } else { y_start }
+    let y_last = if y_end >= h { h - 1 } else { y_end }
+    while yy <= y_last {
         let py = yy.to_f32() + 0.5
-        if py >= a.y && py <= c.y {
-            let x_ac = a.x + (c.x - a.x) * (py - a.y) / (c.y - a.y)
-            let x_other = if py < b.y {
-                if b.y - a.y < 0.001 { b.x } else { a.x + (b.x - a.x) * (py - a.y) / (b.y - a.y) }
+        let cov = clampf(minf(py - a.y, c.y - py) + 0.5, 0.0, 1.0)
+        if cov > 0.001 {
+            let cy = clampf(py, a.y, c.y)
+            let x_ac = a.x + (c.x - a.x) * (cy - a.y) / (c.y - a.y)
+            let x_other = if cy < b.y {
+                if b.y - a.y < 0.001 { b.x } else { a.x + (b.x - a.x) * (cy - a.y) / (b.y - a.y) }
             } else {
-                if c.y - b.y < 0.001 { b.x } else { b.x + (c.x - b.x) * (py - b.y) / (c.y - b.y) }
+                if c.y - b.y < 0.001 { b.x } else { b.x + (c.x - b.x) * (cy - b.y) / (c.y - b.y) }
             }
-            let lo = minf(x_ac, x_other)
-            let hi = maxf(x_ac, x_other)
-            fill_rect(mut fb, w, h, floorf(lo).to_i64(), yy, (hi - lo + 1.0).to_i64(), 1, color, alpha)
+            span_fill(mut fb, w, h, yy, minf(x_ac, x_other), maxf(x_ac, x_other), color,
+                (alpha.to_f32() * cov + 0.5).to_u64())
         }
         yy += 1
     }
@@ -155,35 +272,190 @@ fn quad(mut fb: [u8], w: i64, h: i64, a: Pt, b: Pt, c: Pt, d: Pt, color: u32, al
     tri(mut fb, w, h, a, c, d, color, alpha)
 }
 
+// Capsule (thick line with round caps) as merged scanline intervals:
+// end discs plus the strip between them, unioned per row so translucent
+// lines blend exactly once instead of blotching where stamps overlap.
 fn thick_line(mut fb: [u8], w: i64, h: i64, a: Pt, b: Pt, width: f32, color: u32, alpha: u64) {
+    if width <= 0.0 || alpha == 0 {
+        return
+    }
+    let rr = width * 0.5
     let dx = b.x - a.x
     let dy = b.y - a.y
     let len = sqrtf(dx * dx + dy * dy)
-    let steps = clampf(len / maxf(1.0, width * 0.55), 1.0, 80.0).to_u64()
-    let i: u64 = 0
-    while i <= steps {
-        let t = i.to_f32() / steps.to_f32()
-        fill_circle(mut fb, w, h, a.x + dx * t, a.y + dy * t, width * 0.5, color, alpha)
-        i += 1
+    if len < 0.001 {
+        fill_circle(mut fb, w, h, a.x, a.y, rr, color, alpha)
+        return
+    }
+    let ux = dx / len
+    let uy = dy / len
+    let nx = -uy
+    let ny = ux
+    let y_lo = minf(a.y, b.y)
+    let y_hi = maxf(a.y, b.y)
+    let y_start = floorf(y_lo - rr).to_i64()
+    let y_end = ceilf(y_hi + rr).to_i64() - 1
+    let yy = if y_start < 0 { 0 } else { y_start }
+    let y_last = if y_end >= h { h - 1 } else { y_end }
+    while yy <= y_last {
+        let py = yy.to_f32() + 0.5
+        let dist_y = if py < y_lo { y_lo - py } else if py > y_hi { py - y_hi } else { 0.0 }
+        let cov = clampf(rr - dist_y + 0.5, 0.0, 1.0)
+        if cov > 0.001 {
+            let starts: [f32; 3] = [0.0, 0.0, 0.0]
+            let ends: [f32; 3] = [0.0, 0.0, 0.0]
+            let count: u64 = 0
+            // End disc at a.
+            let dya = py - a.y
+            if absf(dya) < rr {
+                let d = sqrtf(rr * rr - dya * dya)
+                starts[count] = a.x - d
+                ends[count] = a.x + d
+                count += 1
+            }
+            // End disc at b.
+            let dyb = py - b.y
+            if absf(dyb) < rr {
+                let d = sqrtf(rr * rr - dyb * dyb)
+                starts[count] = b.x - d
+                ends[count] = b.x + d
+                count += 1
+            }
+            // Strip: |normal distance| <= rr and projection in [0, len].
+            let s_lo = -100000.0
+            let s_hi = 100000.0
+            let strip_ok = true
+            if absf(nx) < 0.0001 {
+                if absf(ny * (py - a.y)) > rr {
+                    strip_ok = false
+                }
+            } else {
+                let t1 = a.x + (-rr - ny * (py - a.y)) / nx
+                let t2 = a.x + (rr - ny * (py - a.y)) / nx
+                s_lo = maxf(s_lo, minf(t1, t2))
+                s_hi = minf(s_hi, maxf(t1, t2))
+            }
+            if strip_ok {
+                if absf(ux) < 0.0001 {
+                    let proj = uy * (py - a.y)
+                    if proj < 0.0 || proj > len {
+                        strip_ok = false
+                    }
+                } else {
+                    let t1 = a.x + (0.0 - uy * (py - a.y)) / ux
+                    let t2 = a.x + (len - uy * (py - a.y)) / ux
+                    s_lo = maxf(s_lo, minf(t1, t2))
+                    s_hi = minf(s_hi, maxf(t1, t2))
+                }
+            }
+            if strip_ok && s_hi > s_lo {
+                starts[count] = s_lo
+                ends[count] = s_hi
+                count += 1
+            }
+            // Sort intervals by start (at most 3), merge, fill.
+            let i: u64 = 0
+            while i < count {
+                let j = i + 1
+                while j < count {
+                    if starts[j] < starts[i] {
+                        let ts = starts[i]
+                        starts[i] = starts[j]
+                        starts[j] = ts
+                        let te = ends[i]
+                        ends[i] = ends[j]
+                        ends[j] = te
+                    }
+                    j += 1
+                }
+                i += 1
+            }
+            let a_row = (alpha.to_f32() * cov + 0.5).to_u64()
+            let k: u64 = 0
+            while k < count {
+                let lo = starts[k]
+                let hi = ends[k]
+                while k + 1 < count && starts[k + 1] <= hi + 0.01 {
+                    k += 1
+                    hi = maxf(hi, ends[k])
+                }
+                span_fill(mut fb, w, h, yy, lo, hi, color, a_row)
+                k += 1
+            }
+        }
+        yy += 1
     }
 }
 
-fn rounded_rect(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, rad: f32, color: u32, alpha: u64) {
+// Horizontal extent of a rounded rect on the row through py, with the
+// row's vertical coverage. Shared by fill and frame so borders line up.
+fn rounded_span(x: f32, y: f32, rw: f32, rh: f32, rad: f32, py: f32) -> Span {
     let r = minf(rad, minf(rw, rh) * 0.5)
-    fill_rect(mut fb, w, h, (x + r).to_i64(), y.to_i64(), (rw - r * 2.0).to_i64(), rh.to_i64(), color, alpha)
-    fill_rect(mut fb, w, h, x.to_i64(), (y + r).to_i64(), rw.to_i64(), (rh - r * 2.0).to_i64(), color, alpha)
-    fill_circle(mut fb, w, h, x + r, y + r, r, color, alpha)
-    fill_circle(mut fb, w, h, x + rw - r, y + r, r, color, alpha)
-    fill_circle(mut fb, w, h, x + r, y + rh - r, r, color, alpha)
-    fill_circle(mut fb, w, h, x + rw - r, y + rh - r, r, color, alpha)
+    let cov = clampf(minf(py - y, y + rh - py) + 0.5, 0.0, 1.0)
+    let inset: f32 = 0.0
+    if r > 0.01 {
+        if py < y + r {
+            let d = y + r - py
+            inset = if d < r { r - sqrtf(maxf(0.0, r * r - d * d)) } else { r }
+        } else if py > y + rh - r {
+            let d = py - (y + rh - r)
+            inset = if d < r { r - sqrtf(maxf(0.0, r * r - d * d)) } else { r }
+        }
+    }
+    Span { lo: x + inset, hi: x + rw - inset, cov: cov }
 }
 
-fn panel(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, border: u32) {
-    rounded_rect(mut fb, w, h, x, y, rw, rh, 18.0, border, 255)
-    rounded_rect(mut fb, w, h, x + 2.5, y + 2.5, rw - 5.0, rh - 5.0, 16.0, 0x1E0B1C, 255)
+fn rounded_rect(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, rad: f32, color: u32, alpha: u64) {
+    if rw <= 0.0 || rh <= 0.0 || alpha == 0 {
+        return
+    }
+    let y_start = floorf(y).to_i64()
+    let y_end = ceilf(y + rh).to_i64() - 1
+    let yy = if y_start < 0 { 0 } else { y_start }
+    let y_last = if y_end >= h { h - 1 } else { y_end }
+    while yy <= y_last {
+        let s = rounded_span(x, y, rw, rh, rad, yy.to_f32() + 0.5)
+        if s.cov > 0.001 && s.hi > s.lo {
+            span_fill(mut fb, w, h, yy, s.lo, s.hi, color, (alpha.to_f32() * s.cov + 0.5).to_u64())
+        }
+        yy += 1
+    }
+}
+
+// Rounded-rect border only (outer shape minus inner shape), so panels
+// and cards pay for the border ring plus one inner fill instead of two
+// full-area fills.
+fn rounded_frame(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, rad: f32, bw: f32, color: u32, alpha: u64) {
+    if rw <= 0.0 || rh <= 0.0 || bw <= 0.0 || alpha == 0 {
+        return
+    }
+    let y_start = floorf(y).to_i64()
+    let y_end = ceilf(y + rh).to_i64() - 1
+    let yy = if y_start < 0 { 0 } else { y_start }
+    let y_last = if y_end >= h { h - 1 } else { y_end }
+    while yy <= y_last {
+        let py = yy.to_f32() + 0.5
+        let outer = rounded_span(x, y, rw, rh, rad, py)
+        if outer.cov > 0.001 && outer.hi > outer.lo {
+            let a = (alpha.to_f32() * outer.cov + 0.5).to_u64()
+            if py > y + bw && py < y + rh - bw && rw > bw * 2.0 && rh > bw * 2.0 {
+                let inner = rounded_span(x + bw, y + bw, rw - bw * 2.0, rh - bw * 2.0, maxf(0.0, rad - bw), py)
+                span_fill(mut fb, w, h, yy, outer.lo, inner.lo, color, a)
+                span_fill(mut fb, w, h, yy, inner.hi, outer.hi, color, a)
+            } else {
+                span_fill(mut fb, w, h, yy, outer.lo, outer.hi, color, a)
+            }
+        }
+        yy += 1
+    }
 }
 
 // ---------- text ----------
+// 5x7 bitmap glyphs rendered with exact box-filter coverage: each output
+// pixel blends by the fraction of its area covered by set glyph cells.
+// Strokes stay the same weight and metrics (6*scale advance) as the old
+// blocky renderer, but edges are smooth at any scale instead of chunky
+// axis-aligned blocks.
 
 fn text_width(text: str, scale: f32) -> f32 {
     if text.len() == 0 {
@@ -193,28 +465,73 @@ fn text_width(text: str, scale: f32) -> f32 {
     }
 }
 
+@overflow(wrap)
+fn draw_glyph(mut fb: [u8], w: i64, h: i64, code: u64, x: f32, y: f32, scale: f32, color: u32) {
+    let g = glyph(code)
+    if g == 0 || scale <= 0.0 {
+        return
+    }
+    let cr = (color >> 16).to_u64()
+    let cg = ((color >> 8) & 255).to_u64()
+    let cb = (color & 255).to_u64()
+    let x_start = floorf(x).to_i64()
+    let x_end = ceilf(x + 5.0 * scale).to_i64() - 1
+    let y_start = floorf(y).to_i64()
+    let y_end = ceilf(y + 7.0 * scale).to_i64() - 1
+    let yy = if y_start < 0 { 0 } else { y_start }
+    let y_last = if y_end >= h { h - 1 } else { y_end }
+    while yy <= y_last {
+        let gy0 = (yy.to_f32() - y) / scale
+        let gy1 = (yy.to_f32() + 1.0 - y) / scale
+        let row_lo = floorf(gy0).to_i64()
+        let row_hi = ceilf(gy1).to_i64() - 1
+        let xx = if x_start < 0 { 0 } else { x_start }
+        let x_last = if x_end >= w { w - 1 } else { x_end }
+        while xx <= x_last {
+            let gx0 = (xx.to_f32() - x) / scale
+            let gx1 = (xx.to_f32() + 1.0 - x) / scale
+            let col_lo = floorf(gx0).to_i64()
+            let col_hi = ceilf(gx1).to_i64() - 1
+            let cov: f32 = 0.0
+            let row = row_lo
+            while row <= row_hi {
+                if row >= 0 && row < 7 {
+                    let oy = minf(gy1, row.to_f32() + 1.0) - maxf(gy0, row.to_f32())
+                    if oy > 0.0 {
+                        let bits = (g >> (30 - row.to_u64() * 5)) & 31
+                        let col = col_lo
+                        while col <= col_hi {
+                            if col >= 0 && col < 5 && ((bits >> (4 - col.to_u64())) & 1) == 1 {
+                                let ox = minf(gx1, col.to_f32() + 1.0) - maxf(gx0, col.to_f32())
+                                if ox > 0.0 {
+                                    cov += ox * oy
+                                }
+                            }
+                            col += 1
+                        }
+                    }
+                }
+                row += 1
+            }
+            // Box coverage, slightly sharpened so small text keeps its
+            // stroke weight instead of washing out to grey.
+            let frac = clampf(cov * scale * scale * 1.16 - 0.03, 0.0, 1.0)
+            if frac > 0.004 {
+                blend_px(mut fb, w, h, xx, yy, cr, cg, cb, (frac * 255.0 + 0.5).to_u64())
+            }
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
 // align: 0 left, 1 center, 2 right. Uppercase ASCII only.
 fn draw_text(mut fb: [u8], w: i64, h: i64, text: str, x: f32, y: f32, scale: f32, color: u32, align: i64) {
     let tw = text_width(text, scale)
     let start_x = if align == 1 { x - tw * 0.5 } else if align == 2 { x - tw } else { x }
-    let cell = if scale < 1.0 { 1 } else { (scale + 0.5).to_i64() }
     let i: u64 = 0
     while i < text.len() {
-        let g = glyph(text.byte(i).to_u64())
-        let row: u64 = 0
-        while row < 7 {
-            let col: u64 = 0
-            while col < 5 {
-                let bit = 34 - (row * 5 + col)
-                if ((g >> bit) & 1) == 1 {
-                    let px_x = (start_x + (i.to_f32() * 6.0 + col.to_f32()) * scale).to_i64()
-                    let px_y = (y + row.to_f32() * scale).to_i64()
-                    fill_rect(mut fb, w, h, px_x, px_y, cell, cell, color, 255)
-                }
-                col += 1
-            }
-            row += 1
-        }
+        draw_glyph(mut fb, w, h, text.byte(i).to_u64(), start_x + i.to_f32() * 6.0 * scale, y, scale, color)
         i += 1
     }
 }
@@ -240,25 +557,9 @@ fn draw_number(mut fb: [u8], w: i64, h: i64, value: u64, x: f32, y: f32, scale: 
     }
     let tw = count.to_f32() * 6.0 * scale - scale
     let start_x = if align == 1 { x - tw * 0.5 } else if align == 2 { x - tw } else { x }
-    let cell = if scale < 1.0 { 1 } else { (scale + 0.5).to_i64() }
     let i: u64 = 0
     while i < count {
-        let d = digits[count - 1 - i]
-        let g = glyph(48 + d)
-        let row: u64 = 0
-        while row < 7 {
-            let col: u64 = 0
-            while col < 5 {
-                let bit = 34 - (row * 5 + col)
-                if ((g >> bit) & 1) == 1 {
-                    let px_x = (start_x + (i.to_f32() * 6.0 + col.to_f32()) * scale).to_i64()
-                    let px_y = (y + row.to_f32() * scale).to_i64()
-                    fill_rect(mut fb, w, h, px_x, px_y, cell, cell, color, 255)
-                }
-                col += 1
-            }
-            row += 1
-        }
+        draw_glyph(mut fb, w, h, 48 + digits[count - 1 - i], start_x + i.to_f32() * 6.0 * scale, y, scale, color)
         i += 1
     }
 }
@@ -338,6 +639,87 @@ fn time_width(seconds: f32, scale: f32) -> f32 {
     number_width(total / 60, scale) + 6.0 * scale + 11.0 * scale
 }
 
+// ---------- UI logical space ----------
+// HUD, cards, panels and menus are authored in logical units (the old
+// ~400px-wide design space) and scaled by ui_scale() into framebuffer
+// pixels through these wrappers, so a higher-resolution framebuffer
+// renders the same layout crisply instead of shrinking it.
+
+fn ui_u(w: i64, h: i64) -> f32 {
+    ui_scale(w.to_f32(), h.to_f32())
+}
+
+fn ui_text(mut fb: [u8], w: i64, h: i64, text: str, x: f32, y: f32, scale: f32, color: u32, align: i64) {
+    let u = ui_u(w, h)
+    draw_text(mut fb, w, h, text, x * u, y * u, scale * u, color, align)
+}
+
+fn ui_text_shadow(mut fb: [u8], w: i64, h: i64, text: str, x: f32, y: f32, scale: f32, color: u32, align: i64) {
+    let u = ui_u(w, h)
+    draw_text_shadow(mut fb, w, h, text, x * u, y * u, scale * u, color, align)
+}
+
+fn ui_number(mut fb: [u8], w: i64, h: i64, value: u64, x: f32, y: f32, scale: f32, color: u32, align: i64) {
+    let u = ui_u(w, h)
+    draw_number(mut fb, w, h, value, x * u, y * u, scale * u, color, align)
+}
+
+fn ui_time(mut fb: [u8], w: i64, h: i64, seconds: f32, x: f32, y: f32, scale: f32, color: u32, align: i64) {
+    let u = ui_u(w, h)
+    draw_time(mut fb, w, h, seconds, x * u, y * u, scale * u, color, align)
+}
+
+fn ui_grouped(mut fb: [u8], w: i64, h: i64, value: u64, x: f32, y: f32, scale: f32, color: u32, align: i64) {
+    let u = ui_u(w, h)
+    draw_grouped(mut fb, w, h, value, x * u, y * u, scale * u, color, align)
+}
+
+fn ui_circle(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, r: f32, color: u32, alpha: u64) {
+    let u = ui_u(w, h)
+    fill_circle(mut fb, w, h, cx * u, cy * u, r * u, color, alpha)
+}
+
+fn ui_ring(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, r: f32, thick: f32, color: u32, alpha: u64) {
+    let u = ui_u(w, h)
+    ring(mut fb, w, h, cx * u, cy * u, r * u, thick * u, color, alpha)
+}
+
+fn ui_rrect(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, rad: f32, color: u32, alpha: u64) {
+    let u = ui_u(w, h)
+    rounded_rect(mut fb, w, h, x * u, y * u, rw * u, rh * u, rad * u, color, alpha)
+}
+
+fn ui_frame(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, rad: f32, bw: f32, color: u32, alpha: u64) {
+    let u = ui_u(w, h)
+    rounded_frame(mut fb, w, h, x * u, y * u, rw * u, rh * u, rad * u, bw * u, color, alpha)
+}
+
+fn ui_rect_f(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, color: u32, alpha: u64) {
+    let u = ui_u(w, h)
+    fill_rect_f(mut fb, w, h, x * u, y * u, rw * u, rh * u, color, alpha)
+}
+
+fn ui_line(mut fb: [u8], w: i64, h: i64, a: Pt, b: Pt, width: f32, color: u32, alpha: u64) {
+    let u = ui_u(w, h)
+    thick_line(mut fb, w, h, Pt { x: a.x * u, y: a.y * u }, Pt { x: b.x * u, y: b.y * u }, width * u, color, alpha)
+}
+
+fn ui_tri(mut fb: [u8], w: i64, h: i64, a: Pt, b: Pt, c: Pt, color: u32, alpha: u64) {
+    let u = ui_u(w, h)
+    tri(mut fb, w, h, Pt { x: a.x * u, y: a.y * u }, Pt { x: b.x * u, y: b.y * u },
+        Pt { x: c.x * u, y: c.y * u }, color, alpha)
+}
+
+fn ui_ellipse(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, rx: f32, ry: f32, color: u32, alpha: u64) {
+    let u = ui_u(w, h)
+    fill_ellipse(mut fb, w, h, cx * u, cy * u, rx * u, ry * u, color, alpha)
+}
+
+fn ui_heart(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, size: f32, color: u32, alpha: u64) {
+    let u = ui_u(w, h)
+    draw_heart(mut fb, w, h, cx * u, cy * u, size * u, color, alpha)
+}
+
 fn particle_color(idx: f32) -> u32 {
     if idx < 0.5 { 0xFFC53D }
     else if idx < 1.5 { 0xFF3B57 }
@@ -361,7 +743,7 @@ fn draw_heart(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, size: f32, color: 
 
 fn draw_background(mut fb: [u8], w: i64, h: i64, st: [f32], v: View) {
     // Vertical plum gradient in bands.
-    let bands: i64 = 28
+    let bands: i64 = 40
     let i: i64 = 0
     while i < bands {
         let t = i.to_f32() / bands.to_f32()
@@ -375,7 +757,7 @@ fn draw_background(mut fb: [u8], w: i64, h: i64, st: [f32], v: View) {
         i += 1
     }
     // Soft vessel blobs on a world grid (deterministic per cell).
-    let cell = 260.0
+    let cell = 300.0
     let half_w = w.to_f32() * 0.5 / v.scale
     let half_h = h.to_f32() * 0.5 / v.scale
     let gx0 = floorf((v.camx - half_w) / cell).to_i64() - 1
@@ -392,19 +774,21 @@ fn draw_background(mut fb: [u8], w: i64, h: i64, st: [f32], v: View) {
             let wx = gx.to_f32() * cell + jx
             let wy = gy.to_f32() * cell + jy
             let p = w2s(v, wx, wy)
-            let rad = (46.0 + hash01(key ^ 0x33) * 58.0) * v.scale
+            let rad = (40.0 + hash01(key ^ 0x33) * 50.0) * v.scale
             let tone = hash01(key ^ 0x44)
-            let color: u32 = if tone < 0.5 { 0x3A1030 } else { 0x2A0E2E }
-            fill_circle(mut fb, w, h, p.x, p.y, rad, color, 52)
-            if tone < 0.35 {
-                fill_circle(mut fb, w, h, p.x, p.y, rad * 0.55, 0x48163C, 30)
+            if p.x + rad > 0.0 && p.x - rad < w.to_f32() && p.y + rad > 0.0 && p.y - rad < h.to_f32() {
+                let color: u32 = if tone < 0.5 { 0x3A1030 } else { 0x2A0E2E }
+                fill_circle(mut fb, w, h, p.x, p.y, rad, color, 52)
+                if tone < 0.35 {
+                    fill_circle(mut fb, w, h, p.x, p.y, rad * 0.55, 0x48163C, 30)
+                }
             }
             gx += 1
         }
         gy += 1
     }
     // Fine speckle dots.
-    let dcell = 82.0
+    let dcell = 96.0
     let dx0 = floorf((v.camx - half_w) / dcell).to_i64() - 1
     let dx1 = floorf((v.camx + half_w) / dcell).to_i64() + 1
     let dy0 = floorf((v.camy - half_h) / dcell).to_i64() - 1
@@ -472,6 +856,7 @@ fn draw_gems(mut fb: [u8], w: i64, h: i64, st: [f32], v: View) {
 }
 
 fn draw_boss(mut fb: [u8], w: i64, h: i64, st: [f32], v: View, b: u64) {
+    let ts = maxf(0.9, v.scale)
     let p = w2s(v, st[b + 1], st[b + 2])
     let mode = st[S_BOSS_MODE]
     let hp_frac = clampf(st[b + 5] / maxf(1.0, st[b + 6]), 0.0, 1.0)
@@ -496,18 +881,18 @@ fn draw_boss(mut fb: [u8], w: i64, h: i64, st: [f32], v: View, b: u64) {
             thick_line(mut fb, w, h,
                 Pt { x: cx + (ex - cx) * t0, y: cy + (ey - cy) * t0 },
                 Pt { x: cx + (ex - cx) * t1, y: cy + (ey - cy) * t1 },
-                4.0, 0xFF5A6E, (190.0 * pulse).to_u64())
+                4.0 * ts, 0xFF5A6E, (190.0 * pulse).to_u64())
             seg += 1
         }
-        ring(mut fb, w, h, cx, cy, r * 1.12, 3.5, 0xFF3B57, (200.0 * pulse).to_u64())
+        ring(mut fb, w, h, cx, cy, r * 1.12, 3.5 * ts, 0xFF3B57, (200.0 * pulse).to_u64())
     }
     if mode == BOSS_ENTRANCE {
-        ring(mut fb, w, h, cx, cy, r * (1.9 - entrance * 0.8), 5.0, 0xFF8FA3, ((1.0 - entrance) * 220.0).to_u64())
-        ring(mut fb, w, h, cx, cy, r * (1.4 - entrance * 0.3), 3.0, 0xFFC53D, ((1.0 - entrance) * 180.0).to_u64())
+        ring(mut fb, w, h, cx, cy, r * (1.9 - entrance * 0.8), 5.0 * ts, 0xFF8FA3, ((1.0 - entrance) * 220.0).to_u64())
+        ring(mut fb, w, h, cx, cy, r * (1.4 - entrance * 0.3), 3.0 * ts, 0xFFC53D, ((1.0 - entrance) * 180.0).to_u64())
     }
     if mode == BOSS_SUMMON {
         let prog = clampf(1.0 - st[S_BOSS_T] / 0.75, 0.0, 1.0)
-        ring(mut fb, w, h, cx, cy, r * (1.05 + prog * 0.75), 4.0, 0xD9A0B4, ((1.0 - prog) * 200.0).to_u64())
+        ring(mut fb, w, h, cx, cy, r * (1.05 + prog * 0.75), 4.0 * ts, 0xD9A0B4, ((1.0 - prog) * 200.0).to_u64())
     }
     if mode == BOSS_CHARGE {
         let k: u64 = 0
@@ -517,7 +902,7 @@ fn draw_boss(mut fb: [u8], w: i64, h: i64, st: [f32], v: View, b: u64) {
             thick_line(mut fb, w, h,
                 Pt { x: cx - st[S_BOSS_DX] * back - st[S_BOSS_DY] * side, y: cy - st[S_BOSS_DY] * back + st[S_BOSS_DX] * side },
                 Pt { x: cx - st[S_BOSS_DX] * (back + r * 0.55) - st[S_BOSS_DY] * side, y: cy - st[S_BOSS_DY] * (back + r * 0.55) + st[S_BOSS_DX] * side },
-                3.5, 0xFF8FA3, 130)
+                3.5 * ts, 0xFF8FA3, 130)
             k += 1
         }
     }
@@ -553,21 +938,21 @@ fn draw_boss(mut fb: [u8], w: i64, h: i64, st: [f32], v: View, b: u64) {
     }
     // Cracks as HP drops.
     if hp_frac < 0.62 {
-        thick_line(mut fb, w, h, Pt { x: cx - r * 0.72, y: cy - r * 0.42 }, Pt { x: cx - r * 0.42, y: cy - r * 0.18 }, 3.0, 0x6E5A44, 220)
-        thick_line(mut fb, w, h, Pt { x: cx - r * 0.42, y: cy - r * 0.18 }, Pt { x: cx - r * 0.52, y: cy + r * 0.12 }, 2.6, 0x6E5A44, 220)
-        thick_line(mut fb, w, h, Pt { x: cx + r * 0.78, y: cy + r * 0.3 }, Pt { x: cx + r * 0.48, y: cy + r * 0.42 }, 3.0, 0x6E5A44, 220)
+        thick_line(mut fb, w, h, Pt { x: cx - r * 0.72, y: cy - r * 0.42 }, Pt { x: cx - r * 0.42, y: cy - r * 0.18 }, 3.0 * ts, 0x6E5A44, 220)
+        thick_line(mut fb, w, h, Pt { x: cx - r * 0.42, y: cy - r * 0.18 }, Pt { x: cx - r * 0.52, y: cy + r * 0.12 }, 2.6 * ts, 0x6E5A44, 220)
+        thick_line(mut fb, w, h, Pt { x: cx + r * 0.78, y: cy + r * 0.3 }, Pt { x: cx + r * 0.48, y: cy + r * 0.42 }, 3.0 * ts, 0x6E5A44, 220)
     }
     if hp_frac < 0.32 {
-        thick_line(mut fb, w, h, Pt { x: cx + r * 0.3, y: cy - r * 0.86 }, Pt { x: cx + r * 0.16, y: cy - r * 0.5 }, 3.2, 0x8E2A4A, 230)
-        thick_line(mut fb, w, h, Pt { x: cx - r * 0.2, y: cy + r * 0.88 }, Pt { x: cx - r * 0.08, y: cy + r * 0.56 }, 3.2, 0x8E2A4A, 230)
-        thick_line(mut fb, w, h, Pt { x: cx + r * 0.88, y: cy - r * 0.2 }, Pt { x: cx + r * 0.56, y: cy - r * 0.3 }, 2.8, 0x8E2A4A, 230)
+        thick_line(mut fb, w, h, Pt { x: cx + r * 0.3, y: cy - r * 0.86 }, Pt { x: cx + r * 0.16, y: cy - r * 0.5 }, 3.2 * ts, 0x8E2A4A, 230)
+        thick_line(mut fb, w, h, Pt { x: cx - r * 0.2, y: cy + r * 0.88 }, Pt { x: cx - r * 0.08, y: cy + r * 0.56 }, 3.2 * ts, 0x8E2A4A, 230)
+        thick_line(mut fb, w, h, Pt { x: cx + r * 0.88, y: cy - r * 0.2 }, Pt { x: cx + r * 0.56, y: cy - r * 0.3 }, 2.8 * ts, 0x8E2A4A, 230)
     }
     // Giant angry eye tracking the player.
     let ea = atan2f(st[S_PY] - st[b + 2], st[S_PX] - st[b + 1])
     let ex = cx + cosf(ea) * r * 0.16
     let ey = cy - r * 0.14 + sinf(ea) * r * 0.1
     fill_circle(mut fb, w, h, ex, ey, r * 0.34, 0xFFFFFF, 255)
-    ring(mut fb, w, h, ex, ey, r * 0.34, 3.0, 0x9A86C4, 255)
+    ring(mut fb, w, h, ex, ey, r * 0.34, 3.0 * ts, 0x9A86C4, 255)
     let ix = ex + cosf(ea) * r * 0.13
     let iy = ey + sinf(ea) * r * 0.13
     fill_circle(mut fb, w, h, ix, iy, r * 0.18, if enrage { 0xFF2222 } else { 0xE01E37 }, 255)
@@ -591,8 +976,8 @@ fn draw_boss(mut fb: [u8], w: i64, h: i64, st: [f32], v: View, b: u64) {
         t += 1
     }
     if mode == BOSS_RECOVER {
-        ring(mut fb, w, h, cx, cy, r * 1.08, 3.5, 0xFFC53D, 190)
-        draw_text(mut fb, w, h, "OPEN", cx, cy - r - 30.0, 1.9, 0xFFC53D, 1)
+        ring(mut fb, w, h, cx, cy, r * 1.08, 3.5 * ts, 0xFFC53D, 190)
+        draw_text(mut fb, w, h, "OPEN", cx, cy - r - 30.0 * ts, 1.9 * ts, 0xFFC53D, 1)
     }
     if st[b + 8] > 0.02 {
         fill_circle(mut fb, w, h, cx, cy, r * 1.01, 0xFFFFFF, (st[b + 8] * 165.0).to_u64())
@@ -703,13 +1088,21 @@ fn draw_player_shape(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, size: f32, 
     let ca = cosf(rot)
     let sa = sinf(rot)
     // Local points (x across, y along, tip at -y). Fan around center.
-    let pts_x: [f32; 10] = [0.0, 0.42, 0.78, 0.98, 0.9, 0.55, 0.0, -0.55, -0.9, -0.98]
-    let pts_y: [f32; 10] = [-1.5, -1.08, -0.55, 0.05, 0.58, 0.92, 1.05, 0.92, 0.58, 0.05]
-    let pts_x2: [f32; 10] = [0.0, 0.42, 0.78, 0.98, 0.9, 0.55, 0.0, -0.55, -0.9, -0.98]
-    let pts_y2: [f32; 10] = [-1.5, -1.08, -0.55, 0.05, 0.58, 0.92, 1.05, 0.92, 0.58, 0.05]
+    let base_x: [f32; 10] = [0.0, 0.42, 0.78, 0.98, 0.9, 0.55, 0.0, -0.55, -0.9, -0.98]
+    let base_y: [f32; 10] = [-1.5, -1.08, -0.55, 0.05, 0.58, 0.92, 1.05, 0.92, 0.58, 0.05]
+    let pts_x: [f32; 20] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let pts_y: [f32; 20] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let ci: u64 = 0
+    while ci < 10 {
+        let cj = (ci + 1) % 10
+        pts_x[ci * 2] = base_x[ci] * 0.75 + base_x[cj] * 0.25
+        pts_y[ci * 2] = base_y[ci] * 0.75 + base_y[cj] * 0.25
+        pts_x[ci * 2 + 1] = base_x[ci] * 0.25 + base_x[cj] * 0.75
+        pts_y[ci * 2 + 1] = base_y[ci] * 0.25 + base_y[cj] * 0.75
+        ci += 1
+    }
     // Glow + shadow.
-    fill_circle(mut fb, w, h, cx, cy, size * 2.05, 0xE01E37, (44.0 * alpha_mul).to_u64())
-    fill_circle(mut fb, w, h, cx, cy, size * 1.45, 0xFF3B57, (40.0 * alpha_mul).to_u64())
+    fill_circle(mut fb, w, h, cx, cy, size * 1.85, 0xE01E37, (52.0 * alpha_mul).to_u64())
     fill_ellipse(mut fb, w, h, cx, cy + size * 0.95, size * 0.95, size * 0.36, 0x000000, (120.0 * alpha_mul).to_u64())
     // Three layers: dark rim, main crimson, lit inner.
     let layer: u64 = 0
@@ -719,12 +1112,12 @@ fn draw_player_shape(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, size: f32, 
         let color: u32 = if layer == 0 { 0x7A0E22 } else if layer == 1 { 0xE01E37 } else { 0xFF4459 }
         let alpha = (255.0 * alpha_mul).to_u64()
         let i: u64 = 0
-        while i < 10 {
-            let j = (i + 1) % 10
+        while i < 20 {
+            let j = (i + 1) % 20
             let ax = pts_x[i] * across * shrink
             let ay = (pts_y[i] * shrink + oy) * along
-            let bx = pts_x2[j] * across * shrink
-            let by = (pts_y2[j] * shrink + oy) * along
+            let bx = pts_x[j] * across * shrink
+            let by = (pts_y[j] * shrink + oy) * along
             let pa = Pt { x: cx + ax * ca - ay * sa, y: cy + ax * sa + ay * ca }
             let pb = Pt { x: cx + bx * ca - by * sa, y: cy + bx * sa + by * ca }
             tri(mut fb, w, h, Pt { x: cx, y: cy + oy * along * 0.4 }, pa, pb, color, alpha)
@@ -826,12 +1219,12 @@ fn draw_particles(mut fb: [u8], w: i64, h: i64, st: [f32], v: View) {
         let b = f_idx(i)
         if st[b] > 0.5 {
             let p = w2s(v, st[b + 1], st[b + 2])
-            let fscale = if st[b + 5] > 1.5 { 2.3 } else { 1.7 }
+            let fscale = (if st[b + 5] > 1.5 { 2.3 } else { 1.7 }) * maxf(0.85, v.scale)
             let color: u32 = if st[b + 5] > 1.5 { 0xFFC53D } else if st[b + 5] > 0.5 { 0x7BE495 } else { 0xF5EBDD }
             if st[b + 5] > 0.5 && st[b + 5] < 1.5 {
-                draw_text(mut fb, w, h, "+", p.x - number_width(st[b + 4].to_u64(), fscale) * 0.5 - 9.0, p.y, fscale, color, 0)
+                draw_text(mut fb, w, h, "+", p.x - number_width(st[b + 4].to_u64(), fscale) * 0.5 - 5.3 * fscale, p.y, fscale, color, 0)
             }
-            draw_number(mut fb, w, h, st[b + 4].to_u64(), p.x - number_width(st[b + 4].to_u64(), fscale) * 0.5 + 2.0, p.y, fscale, color, 0)
+            draw_number(mut fb, w, h, st[b + 4].to_u64(), p.x - number_width(st[b + 4].to_u64(), fscale) * 0.5 + 1.2 * fscale, p.y, fscale, color, 0)
         }
         i += 1
     }
@@ -842,21 +1235,27 @@ fn draw_particles(mut fb: [u8], w: i64, h: i64, st: [f32], v: View) {
 // Shared UI system: dark plum panels, 2px borders, soft shadow, top gloss.
 // One spacing rhythm (12px padding, 8-14px gaps), chunky game shapes.
 
+fn ui_shadow(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, rad: f32, drop: f32, alpha: u64) {
+    // Bottom band of the offset shadow shape; the rest is hidden under
+    // the panel itself, so drawing it would be pure overdraw.
+    ui_rrect(mut fb, w, h, x, y + rh - rad, rw, rad + drop, rad, 0x000000, alpha)
+}
+
 fn ui_panel(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, rad: f32, border: u32, fill: u32, alpha: u64) {
-    rounded_rect(mut fb, w, h, x, y + 4.0, rw, rh, rad, 0x000000, 110)
-    rounded_rect(mut fb, w, h, x, y, rw, rh, rad, border, alpha)
-    rounded_rect(mut fb, w, h, x + 2.0, y + 2.0, rw - 4.0, rh - 4.0, rad - 2.0, fill, alpha)
-    fill_rect(mut fb, w, h, (x + rad).to_i64(), (y + 2.0).to_i64(), (rw - rad * 2.0).to_i64(), 2, 0xFFFFFF, 16)
+    ui_shadow(mut fb, w, h, x, y, rw, rh, rad, 4.0, 110)
+    ui_rrect(mut fb, w, h, x + 2.0, y + 2.0, rw - 4.0, rh - 4.0, maxf(0.0, rad - 2.0), fill, alpha)
+    ui_frame(mut fb, w, h, x, y, rw, rh, rad, 2.0, border, alpha)
+    ui_rect_f(mut fb, w, h, x + rad, y + 2.0, rw - rad * 2.0, 2.0, 0xFFFFFF, 16)
 }
 
 fn ui_bar(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, frac: f32, color: u32, gloss: u32) {
-    rounded_rect(mut fb, w, h, x, y, rw, rh, rh * 0.5, 0x0D0410, 255)
+    ui_rrect(mut fb, w, h, x, y, rw, rh, rh * 0.5, 0x0D0410, 255)
     if frac > 0.008 {
-        let fw = maxf(rh, rw * clampf(frac, 0.0, 1.0))
-        rounded_rect(mut fb, w, h, x, y, fw, rh, rh * 0.5, color, 255)
-        rounded_rect(mut fb, w, h, x + 2.0, y + 2.0, maxf(4.0, fw - 4.0), rh * 0.42, rh * 0.21, gloss, 170)
+        let fw = maxf(rh * 0.45, rw * clampf(frac, 0.0, 1.0))
+        ui_rrect(mut fb, w, h, x, y, fw, rh, rh * 0.5, color, 255)
+        ui_rrect(mut fb, w, h, x + 2.0, y + 2.0, maxf(4.0, fw - 4.0), rh * 0.42, rh * 0.21, gloss, 170)
     }
-    ring(mut fb, w, h, x + rh * 0.5, y + rh * 0.5, rh * 0.5, 1.6, 0x5A2348, 120)
+    ui_frame(mut fb, w, h, x, y, rw, rh, rh * 0.5, 1.6, 0x5A2348, 150)
 }
 
 fn draw_pips(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, level: u64, max_level: u64, color: u32, spacing: f32, r: f32, highlight_next: bool) {
@@ -865,12 +1264,12 @@ fn draw_pips(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, level: u64, max_lev
     while i < max_level {
         let px = cx - total * 0.5 + i.to_f32() * spacing
         if i < level {
-            fill_circle(mut fb, w, h, px, cy, r, color, 255)
-            fill_circle(mut fb, w, h, px - r * 0.3, cy - r * 0.35, r * 0.42, 0xFFFFFF, 200)
+            ui_circle(mut fb, w, h, px, cy, r, color, 255)
+            ui_circle(mut fb, w, h, px - r * 0.3, cy - r * 0.35, r * 0.42, 0xFFFFFF, 200)
         } else {
-            fill_circle(mut fb, w, h, px, cy, r, 0x3D1C38, 255)
+            ui_circle(mut fb, w, h, px, cy, r, 0x3D1C38, 255)
             if highlight_next && i == level {
-                ring(mut fb, w, h, px, cy, r + 2.2, 1.8, color, 220)
+                ui_ring(mut fb, w, h, px, cy, r + 2.2, 1.8, color, 220)
             }
         }
         i += 1
@@ -878,52 +1277,58 @@ fn draw_pips(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, level: u64, max_lev
 }
 
 fn draw_diamond(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, s: f32, color: u32, alpha: u64) {
-    tri(mut fb, w, h, Pt { x: cx, y: cy - s }, Pt { x: cx + s * 0.72, y: cy }, Pt { x: cx - s * 0.72, y: cy }, color, alpha)
-    tri(mut fb, w, h, Pt { x: cx - s * 0.72, y: cy }, Pt { x: cx + s * 0.72, y: cy }, Pt { x: cx, y: cy + s }, color, alpha)
+    ui_tri(mut fb, w, h, Pt { x: cx, y: cy - s }, Pt { x: cx + s * 0.72, y: cy }, Pt { x: cx - s * 0.72, y: cy }, color, alpha)
+    ui_tri(mut fb, w, h, Pt { x: cx - s * 0.72, y: cy }, Pt { x: cx + s * 0.72, y: cy }, Pt { x: cx, y: cy + s }, color, alpha)
 }
 
 fn draw_big_button(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, bw: f32, bh: f32, label: str, scale: f32, pulse: f32, dim: bool) {
     let x = cx - bw * 0.5
     let y = cy - bh * 0.5
     let rad = bh * 0.5
-    rounded_rect(mut fb, w, h, x, y + 8.0, bw, bh, rad, 0x000000, 150)
-    rounded_rect(mut fb, w, h, x, y + 5.0, bw, bh, rad, 0x7A0E22, 255)
-    rounded_rect(mut fb, w, h, x, y, bw, bh, rad, 0xFF8FA3, 255)
-    rounded_rect(mut fb, w, h, x + 2.5, y + 2.5, bw - 5.0, bh - 5.0, rad - 2.5, 0xE01E37, 255)
-    rounded_rect(mut fb, w, h, x + 5.0, y + 4.0, bw - 10.0, bh * 0.46, rad * 0.8, 0xFF7A8A, (55.0 + pulse * 65.0).to_u64())
+    ui_shadow(mut fb, w, h, x, y, bw, bh, rad, 8.0, 150)
+    ui_rrect(mut fb, w, h, x, y + bh - rad, bw, rad + 5.0, rad, 0x7A0E22, 255)
+    ui_rrect(mut fb, w, h, x + 2.5, y + 2.5, bw - 5.0, bh - 5.0, rad - 2.5, 0xE01E37, 255)
+    ui_frame(mut fb, w, h, x, y, bw, bh, rad, 2.5, 0xFF8FA3, 255)
+    ui_rrect(mut fb, w, h, x + 5.0, y + 4.0, bw - 10.0, bh * 0.46, rad * 0.8, 0xFF7A8A, (55.0 + pulse * 65.0).to_u64())
     let tw = text_width(label, scale)
     let tx = cx - tw * 0.5 + 13.0
-    tri(mut fb, w, h,
+    ui_tri(mut fb, w, h,
         Pt { x: tx - 30.0, y: cy - 11.0 },
         Pt { x: tx - 30.0, y: cy + 11.0 },
         Pt { x: tx - 12.0, y: cy },
         0xFFFFFF, 255)
-    draw_text(mut fb, w, h, label, tx, cy - scale * 3.5, scale, 0xFFFFFF, 0)
+    ui_text(mut fb, w, h, label, tx, cy - scale * 3.5, scale, 0xFFFFFF, 0)
     if dim {
-        rounded_rect(mut fb, w, h, x, y, bw, bh, rad, 0x0A0208, 150)
+        ui_rrect(mut fb, w, h, x, y, bw, bh, rad, 0x0A0208, 150)
     }
 }
 
 fn draw_mute(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     // Center is fixed by sim mute_center (hitbox); draw a compact chip there.
-    let mc = mute_center(w.to_f32(), h.to_f32())
-    fill_circle(mut fb, w, h, mc.x, mc.y + 3.0, 20.0, 0x000000, 110)
-    fill_circle(mut fb, w, h, mc.x, mc.y, 20.0, 0x24102C, 235)
-    ring(mut fb, w, h, mc.x, mc.y, 20.0, 2.2, 0x8E5A7E, 255)
-    fill_rect(mut fb, w, h, (mc.x - 10.0).to_i64(), (mc.y - 3.5).to_i64(), 6, 8, 0xF5EBDD, 255)
-    tri(mut fb, w, h,
+    let u = ui_u(w, h)
+    let mcf = mute_center(w.to_f32(), h.to_f32())
+    let mc = Rect { x: mcf.x / u, y: mcf.y / u, w: mcf.w / u, h: mcf.h / u }
+    ui_circle(mut fb, w, h, mc.x, mc.y + 3.0, 20.0, 0x000000, 110)
+    ui_circle(mut fb, w, h, mc.x, mc.y, 20.0, 0x24102C, 235)
+    ui_ring(mut fb, w, h, mc.x, mc.y, 20.0, 2.2, 0x8E5A7E, 255)
+    ui_rect_f(mut fb, w, h, mc.x - 10.0, mc.y - 4.0, 6.0, 8.0, 0xF5EBDD, 255)
+    ui_tri(mut fb, w, h,
         Pt { x: mc.x - 5.0, y: mc.y },
         Pt { x: mc.x + 2.0, y: mc.y - 9.0 },
         Pt { x: mc.x + 2.0, y: mc.y + 9.0 },
         0xF5EBDD, 255)
     if st[S_MUTED] > 0.5 {
-        thick_line(mut fb, w, h, Pt { x: mc.x + 5.0, y: mc.y - 6.0 }, Pt { x: mc.x + 13.0, y: mc.y + 6.0 }, 3.2, 0xFF5A6E, 255)
-        thick_line(mut fb, w, h, Pt { x: mc.x + 13.0, y: mc.y - 6.0 }, Pt { x: mc.x + 5.0, y: mc.y + 6.0 }, 3.2, 0xFF5A6E, 255)
+        ui_line(mut fb, w, h, Pt { x: mc.x + 5.0, y: mc.y - 6.0 }, Pt { x: mc.x + 13.0, y: mc.y + 6.0 }, 3.2, 0xFF5A6E, 255)
+        ui_line(mut fb, w, h, Pt { x: mc.x + 13.0, y: mc.y - 6.0 }, Pt { x: mc.x + 5.0, y: mc.y + 6.0 }, 3.2, 0xFF5A6E, 255)
     } else {
         let i: u64 = 0
-        while i < 9 {
-            let a = -0.85 + i.to_f32() * 0.2125
-            fill_circle(mut fb, w, h, mc.x + 3.0 + cosf(a) * 8.0, mc.y + sinf(a) * 8.0, 1.8, 0xFFC53D, 255)
+        while i < 6 {
+            let a0 = -0.85 + i.to_f32() * 0.2833333
+            let a1 = a0 + 0.2833333
+            ui_line(mut fb, w, h,
+                Pt { x: mc.x + 3.0 + cosf(a0) * 8.0, y: mc.y + sinf(a0) * 8.0 },
+                Pt { x: mc.x + 3.0 + cosf(a1) * 8.0, y: mc.y + sinf(a1) * 8.0 },
+                2.6, 0xFFC53D, 255)
             i += 1
         }
     }
@@ -942,36 +1347,40 @@ fn draw_weapon_slots(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         let sy = 131.0
         let color = upgrade_color(id)
         let owned = level > 0.5
-        rounded_rect(mut fb, w, h, sx, sy, 46.0, 46.0, 12.0, if owned { color } else { 0x4A2A44 }, 255)
-        rounded_rect(mut fb, w, h, sx + 2.0, sy + 2.0, 42.0, 42.0, 10.0, 0x22102A, 255)
+        ui_rrect(mut fb, w, h, sx + 2.0, sy + 2.0, 42.0, 42.0, 10.0, 0x22102A, 255)
+        ui_frame(mut fb, w, h, sx, sy, 46.0, 46.0, 12.0, 2.0, if owned { color } else { 0x4A2A44 }, 255)
         draw_icon(mut fb, w, h, id, sx + 23.0, sy + 19.0, 12.5, st[S_PTIME])
         if !owned {
-            rounded_rect(mut fb, w, h, sx + 2.0, sy + 2.0, 42.0, 42.0, 10.0, 0x0A0208, 108)
+            ui_rrect(mut fb, w, h, sx + 2.0, sy + 2.0, 42.0, 42.0, 10.0, 0x0A0208, 108)
         }
         draw_pips(mut fb, w, h, sx + 23.0, sy + 39.0, level.to_u64(), max_level, color, if max_level > 5 { 5.0 } else { 7.5 }, 2.3, false)
         // Level badge, top-right corner of the slot.
-        fill_circle(mut fb, w, h, sx + 43.0, sy + 3.0, 9.5, if owned { 0xFFC53D } else { 0x3D1C38 }, 255)
-        ring(mut fb, w, h, sx + 43.0, sy + 3.0, 9.5, 1.8, 0x180818, 255)
-        draw_number(mut fb, w, h, level.to_u64(), sx + 43.0, sy - 1.5, 1.5, if owned { 0x2A1503 } else { 0x8E5A7E }, 1)
+        ui_circle(mut fb, w, h, sx + 43.0, sy + 3.0, 9.5, if owned { 0xFFC53D } else { 0x3D1C38 }, 255)
+        ui_ring(mut fb, w, h, sx + 43.0, sy + 3.0, 9.5, 1.8, 0x180818, 255)
+        ui_number(mut fb, w, h, level.to_u64(), sx + 43.0, sy - 1.5, 1.5, if owned { 0x2A1503 } else { 0x8E5A7E }, 1)
         i += 1
     }
 }
 
 fn draw_hud(mut fb: [u8], w: i64, h: i64, st: [f32]) {
-    let vw = w.to_f32()
-    let vh = h.to_f32()
+    let u = ui_u(w, h)
+    let vw = w.to_f32() / u
+    let vh = h.to_f32() / u
     let portrait = vh >= vw
     // Framed top panel: two aligned rows, enemies never hurt readability.
-    ui_panel(mut fb, w, h, 10.0, 10.0, vw - 20.0, 104.0, 18.0, 0x5A2348, 0x180818, 218)
+    // Portrait spans the width; landscape/desktop keep a compact panel so
+    // the rest of the top edge stays playfield (mute chip sits outside).
+    let panel_w = if portrait { vw - 20.0 } else { minf(vw - 20.0, 680.0) }
+    ui_panel(mut fb, w, h, 10.0, 10.0, panel_w, 104.0, 18.0, 0x5A2348, 0x180818, 255)
     let lx = 22.0
-    let rx = vw - 22.0
+    let rx = 10.0 + panel_w - 12.0
     // Row 1: level pill, XP track, kills.
     let lv_w = if portrait { 82.0 } else { 104.0 }
     ui_panel(mut fb, w, h, lx, 22.0, lv_w, 32.0, 16.0, 0xFFC53D, 0x2A1503, 255)
     let lv_group = text_width("LV", 1.7) + 7.0 + number_width(st[S_LEVEL].to_u64(), 2.4)
     let lv_x = lx + lv_w * 0.5 - lv_group * 0.5
-    draw_text(mut fb, w, h, "LV", lv_x, 30.0, 1.7, 0xFFC53D, 0)
-    draw_number(mut fb, w, h, st[S_LEVEL].to_u64(), lv_x + text_width("LV", 1.7) + 7.0, 26.5, 2.4, 0xF5EBDD, 0)
+    ui_text(mut fb, w, h, "LV", lv_x, 30.0, 1.7, 0xFFC53D, 0)
+    ui_number(mut fb, w, h, st[S_LEVEL].to_u64(), lv_x + text_width("LV", 1.7) + 7.0, 26.5, 2.4, 0xF5EBDD, 0)
     let kills_w = if portrait { 104.0 } else { 176.0 }
     let xp_x = lx + lv_w + 10.0
     let xp_w = minf(if portrait { 220.0 } else { 480.0 }, rx - kills_w - 10.0 - xp_x)
@@ -980,26 +1389,26 @@ fn draw_hud(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     draw_diamond(mut fb, w, h, xp_x + 16.0, 38.0, 7.0, 0xFFE9A8, 255)
     let pct = (xp_frac * 100.0 + 0.5).to_u64()
     let pct_w = number_width(pct, 1.9) + text_width("%", 1.9)
-    draw_number(mut fb, w, h, pct, xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0, 31.0, 1.9, 0xFFFFFF, 0)
-    draw_text(mut fb, w, h, "%", xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0 + number_width(pct, 1.9), 31.0, 1.9, 0xFFFFFF, 0)
+    ui_number(mut fb, w, h, pct, xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0, 31.0, 1.9, 0xFFFFFF, 0)
+    ui_text(mut fb, w, h, "%", xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0 + number_width(pct, 1.9), 31.0, 1.9, 0xFFFFFF, 0)
     // Kills: clot icon + grouped count + label, right aligned as one block.
     let kx = rx - kills_w
-    fill_circle(mut fb, w, h, kx + 13.0, 36.0, 11.0, 0xD9A0B4, 255)
-    fill_circle(mut fb, w, h, kx + 8.0, 29.0, 6.0, 0xD9A0B4, 255)
-    fill_circle(mut fb, w, h, kx + 18.0, 29.0, 6.0, 0xD9A0B4, 255)
-    fill_circle(mut fb, w, h, kx + 13.0, 38.0, 5.0, 0x8E3A56, 255)
-    fill_circle(mut fb, w, h, kx + 9.0, 33.0, 1.9, 0x2A0E1E, 255)
-    fill_circle(mut fb, w, h, kx + 17.0, 33.0, 1.9, 0x2A0E1E, 255)
-    draw_grouped(mut fb, w, h, st[S_KILLS].to_u64(), rx, 24.0, 2.4, 0xFFC53D, 2)
-    draw_text(mut fb, w, h, "KILLS", rx, 45.0, 1.25, 0xB9A3B5, 2)
+    ui_circle(mut fb, w, h, kx + 13.0, 36.0, 11.0, 0xD9A0B4, 255)
+    ui_circle(mut fb, w, h, kx + 8.0, 29.0, 6.0, 0xD9A0B4, 255)
+    ui_circle(mut fb, w, h, kx + 18.0, 29.0, 6.0, 0xD9A0B4, 255)
+    ui_circle(mut fb, w, h, kx + 13.0, 38.0, 5.0, 0x8E3A56, 255)
+    ui_circle(mut fb, w, h, kx + 9.0, 33.0, 1.9, 0x2A0E1E, 255)
+    ui_circle(mut fb, w, h, kx + 17.0, 33.0, 1.9, 0x2A0E1E, 255)
+    ui_grouped(mut fb, w, h, st[S_KILLS].to_u64(), rx, 24.0, 2.4, 0xFFC53D, 2)
+    ui_text(mut fb, w, h, "KILLS", rx, 45.0, 1.25, 0xB9A3B5, 2)
     // Row 2: HP container, timer pill, mute chip (mute center fixed by sim).
-    let hp_w = if portrait { 190.0 } else { 416.0 }
+    let hp_w = if portrait { 190.0 } else { 460.0 }
     let hp_frac = clampf(st[S_HP] / maxf(1.0, st[S_MAXHP]), 0.0, 1.0)
     let low = hp_frac < 0.28
     let hp_border: u32 = if low && sinf(st[S_PTIME] * 6.0) > 0.0 { 0xFF3B57 } else { 0x5A2348 }
     ui_panel(mut fb, w, h, lx, 62.0, hp_w, 40.0, 14.0, hp_border, 0x14060F, 255)
-    draw_heart(mut fb, w, h, lx + 19.0, 82.0, 10.5, 0xFF3B57, 255)
-    draw_heart(mut fb, w, h, lx + 15.5, 78.5, 5.5, 0xFFD9DE, 220)
+    ui_heart(mut fb, w, h, lx + 19.0, 82.0, 10.5, 0xFF3B57, 255)
+    ui_heart(mut fb, w, h, lx + 15.5, 78.5, 5.5, 0xFFD9DE, 220)
     let bar_x = lx + 38.0
     let bar_w = hp_w - 50.0
     let hp_color: u32 = if low { 0xFF2222 } else { 0xE01E37 }
@@ -1008,34 +1417,35 @@ fn draw_hud(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let hp_max = st[S_MAXHP].to_u64()
     let hp_text_w = number_width(hp_now, 1.9) + text_width("/", 1.9) + number_width(hp_max, 1.9)
     let hp_tx = bar_x + bar_w * 0.5 - hp_text_w * 0.5
-    draw_number(mut fb, w, h, hp_now, hp_tx + 1.0, 76.0, 1.9, 0x0A0208, 0)
-    draw_number(mut fb, w, h, hp_now, hp_tx, 75.0, 1.9, 0xFFFFFF, 0)
-    draw_text(mut fb, w, h, "/", hp_tx + number_width(hp_now, 1.9), 75.0, 1.9, 0xFFD9DE, 0)
-    draw_number(mut fb, w, h, hp_max, hp_tx + number_width(hp_now, 1.9) + text_width("/", 1.9), 75.0, 1.9, 0xFFD9DE, 0)
+    ui_number(mut fb, w, h, hp_now, hp_tx + 1.0, 76.0, 1.9, 0x0A0208, 0)
+    ui_number(mut fb, w, h, hp_now, hp_tx, 75.0, 1.9, 0xFFFFFF, 0)
+    ui_text(mut fb, w, h, "/", hp_tx + number_width(hp_now, 1.9), 75.0, 1.9, 0xFFD9DE, 0)
+    ui_number(mut fb, w, h, hp_max, hp_tx + number_width(hp_now, 1.9) + text_width("/", 1.9), 75.0, 1.9, 0xFFD9DE, 0)
     let timer_w = if portrait { 84.0 } else { 160.0 }
-    let timer_x = if portrait { lx + hp_w + 8.0 } else { lx + hp_w + 32.0 }
+    let timer_x = if portrait { lx + hp_w + 8.0 } else { rx - timer_w }
     ui_panel(mut fb, w, h, timer_x, 62.0, timer_w, 40.0, 14.0, 0x5A2348, 0x14060F, 255)
-    draw_text(mut fb, w, h, "TIME", timer_x + timer_w * 0.5, 66.0, 1.15, 0xB9A3B5, 1)
+    ui_text(mut fb, w, h, "TIME", timer_x + timer_w * 0.5, 66.0, 1.15, 0xB9A3B5, 1)
     let t_scale = if time_width(st[S_TIME], 2.2) > timer_w - 14.0 { 1.8 } else { 2.2 }
-    draw_time(mut fb, w, h, st[S_TIME], timer_x + timer_w * 0.5, 79.0, t_scale, 0xF5EBDD, 1)
+    ui_time(mut fb, w, h, st[S_TIME], timer_x + timer_w * 0.5, 79.0, t_scale, 0xF5EBDD, 1)
     draw_mute(mut fb, w, h, st)
     draw_weapon_slots(mut fb, w, h, st)
     draw_boss_ui(mut fb, w, h, st)
 }
 
 fn draw_boss_ui(mut fb: [u8], w: i64, h: i64, st: [f32]) {
-    let vw = w.to_f32()
-    let vh = h.to_f32()
+    let u = ui_u(w, h)
+    let vw = w.to_f32() / u
+    let vh = h.to_f32() / u
     let portrait = vh >= vw
     // Boss arrival name banner.
     if st[S_BANNER_KIND] > 1.5 && st[S_BANNER_T] > 0.0 {
         let alpha = clampf(st[S_BANNER_T] / 0.7, 0.0, 1.0)
         let bw = minf(vw - 44.0, 400.0)
         let bx = vw * 0.5 - bw * 0.5
-        let by = vh * 0.24
+        let by = maxf(vh * 0.24, if portrait { 268.0 } else { 192.0 })
         ui_panel(mut fb, w, h, bx, by, bw, 92.0, 18.0, 0xE63950, 0x1E0B1C, (238.0 * alpha).to_u64())
-        draw_text_shadow(mut fb, w, h, "MOTHER CELL", vw * 0.5, by + 14.0, 3.6, 0xFF4459, 1)
-        draw_text(mut fb, w, h, "IT WANTS ITS BLOOD BACK", vw * 0.5, by + 56.0, 1.65, 0xFFC53D, 1)
+        ui_text_shadow(mut fb, w, h, "MOTHER CELL", vw * 0.5, by + 14.0, 3.6, 0xFF4459, 1)
+        ui_text(mut fb, w, h, "IT WANTS ITS BLOOD BACK", vw * 0.5, by + 56.0, 1.65, 0xFFC53D, 1)
     }
     // Boss HP bar in the HUD system.
     let boss = boss_index(st)
@@ -1045,20 +1455,20 @@ fn draw_boss_ui(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         let enrage = frac < 0.3
         let bx = if portrait { 10.0 } else { 192.0 }
         let by = if portrait { 196.0 } else { 122.0 }
-        let bw = vw - bx - 10.0
-        ui_panel(mut fb, w, h, bx, by, bw, 56.0, 16.0, if enrage { 0xFF3B57 } else { 0x8E5A7E }, 0x180818, 222)
-        draw_text(mut fb, w, h, "MOTHER CELL", bx + 16.0, by + 9.0, 1.9, if enrage { 0xFF8FA3 } else { 0xF5EBDD }, 0)
+        let bw = minf(vw - bx - 10.0, 720.0)
+        ui_panel(mut fb, w, h, bx, by, bw, 56.0, 16.0, if enrage { 0xFF3B57 } else { 0x8E5A7E }, 0x180818, 248)
+        ui_text(mut fb, w, h, "MOTHER CELL", bx + 16.0, by + 9.0, 1.9, if enrage { 0xFF8FA3 } else { 0xF5EBDD }, 0)
         let hp_now = maxf(0.0, st[b + 5]).to_u64()
         let hp_max = st[b + 6].to_u64()
         let num_w = grouped_width(hp_now, 1.7) + text_width("/", 1.7) + grouped_width(hp_max, 1.7)
         let nx = bx + bw - 16.0 - num_w
-        draw_grouped(mut fb, w, h, hp_now, nx, by + 10.0, 1.7, 0xFFC53D, 0)
-        draw_text(mut fb, w, h, "/", nx + grouped_width(hp_now, 1.7), by + 10.0, 1.7, 0xB9A3B5, 0)
-        draw_grouped(mut fb, w, h, hp_max, nx + grouped_width(hp_now, 1.7) + text_width("/", 1.7), by + 10.0, 1.7, 0xB9A3B5, 0)
+        ui_grouped(mut fb, w, h, hp_now, nx, by + 10.0, 1.7, 0xFFC53D, 0)
+        ui_text(mut fb, w, h, "/", nx + grouped_width(hp_now, 1.7), by + 10.0, 1.7, 0xB9A3B5, 0)
+        ui_grouped(mut fb, w, h, hp_max, nx + grouped_width(hp_now, 1.7) + text_width("/", 1.7), by + 10.0, 1.7, 0xB9A3B5, 0)
         ui_bar(mut fb, w, h, bx + 16.0, by + 32.0, bw - 32.0, 14.0, frac,
             if enrage { 0xFF2222 } else { 0xB8A6D9 }, if enrage { 0xFF7A8A } else { 0xD9CCF2 })
         // Enrage tick at 30%.
-        fill_rect(mut fb, w, h, (bx + 16.0 + (bw - 32.0) * 0.3).to_i64(), (by + 30.0).to_i64(), 2, 18, 0xFF3B57, 220)
+        ui_rect_f(mut fb, w, h, bx + 16.0 + (bw - 32.0) * 0.3 - 1.0, by + 30.0, 2.0, 18.0, 0xFF3B57, 220)
     }
 }
 
@@ -1118,57 +1528,61 @@ fn upgrade_color(id: f32) -> u32 {
 
 fn draw_icon(mut fb: [u8], w: i64, h: i64, id: f32, cx: f32, cy: f32, s: f32, time: f32) {
     let color = upgrade_color(id)
-    fill_circle(mut fb, w, h, cx, cy, s * 1.55, color, 36)
-    fill_circle(mut fb, w, h, cx, cy, s * 1.18, 0x14060F, 200)
-    ring(mut fb, w, h, cx, cy, s * 1.18, 2.6, color, 255)
+    ui_circle(mut fb, w, h, cx, cy, s * 1.55, color, 36)
+    ui_circle(mut fb, w, h, cx, cy, s * 1.18, 0x14060F, 200)
+    ui_ring(mut fb, w, h, cx, cy, s * 1.18, 2.6, color, 255)
     if id == UP_BOLT {
         // Lightning bolt.
-        thick_line(mut fb, w, h, Pt { x: cx + s * 0.24, y: cy - s * 0.82 }, Pt { x: cx - s * 0.34, y: cy + s * 0.08 }, s * 0.34, color, 255)
-        thick_line(mut fb, w, h, Pt { x: cx - s * 0.34, y: cy + s * 0.08 }, Pt { x: cx + s * 0.08, y: cy + s * 0.08 }, s * 0.34, color, 255)
-        thick_line(mut fb, w, h, Pt { x: cx + s * 0.08, y: cy + s * 0.08 }, Pt { x: cx - s * 0.24, y: cy + s * 0.82 }, s * 0.34, color, 255)
+        ui_line(mut fb, w, h, Pt { x: cx + s * 0.24, y: cy - s * 0.82 }, Pt { x: cx - s * 0.34, y: cy + s * 0.08 }, s * 0.34, color, 255)
+        ui_line(mut fb, w, h, Pt { x: cx - s * 0.34, y: cy + s * 0.08 }, Pt { x: cx + s * 0.08, y: cy + s * 0.08 }, s * 0.34, color, 255)
+        ui_line(mut fb, w, h, Pt { x: cx + s * 0.08, y: cy + s * 0.08 }, Pt { x: cx - s * 0.24, y: cy + s * 0.82 }, s * 0.34, color, 255)
     } else if id == UP_ORBIT {
-        fill_circle(mut fb, w, h, cx, cy, s * 0.34, 0xE01E37, 255)
-        fill_circle(mut fb, w, h, cx - s * 0.1, cy - s * 0.12, s * 0.15, 0xFFD9DE, 255)
-        ring(mut fb, w, h, cx, cy, s * 0.78, 2.0, color, 130)
+        ui_circle(mut fb, w, h, cx, cy, s * 0.34, 0xE01E37, 255)
+        ui_circle(mut fb, w, h, cx - s * 0.1, cy - s * 0.12, s * 0.15, 0xFFD9DE, 255)
+        ui_ring(mut fb, w, h, cx, cy, s * 0.78, 2.0, color, 130)
         let i: u64 = 0
         while i < 3 {
             let a = time * 2.4 + i.to_f32() * 2.0943951
-            fill_circle(mut fb, w, h, cx + cosf(a) * s * 0.78, cy + sinf(a) * s * 0.78, s * 0.24, 0xFF5A6E, 255)
-            fill_circle(mut fb, w, h, cx + cosf(a) * s * 0.78 - s * 0.07, cy + sinf(a) * s * 0.78 - s * 0.08, s * 0.1, 0xFFE3E8, 255)
+            ui_circle(mut fb, w, h, cx + cosf(a) * s * 0.78, cy + sinf(a) * s * 0.78, s * 0.24, 0xFF5A6E, 255)
+            ui_circle(mut fb, w, h, cx + cosf(a) * s * 0.78 - s * 0.07, cy + sinf(a) * s * 0.78 - s * 0.08, s * 0.1, 0xFFE3E8, 255)
             i += 1
         }
     } else if id == UP_NOVA {
-        ring(mut fb, w, h, cx, cy, s * 0.85, 4.5, color, 255)
-        ring(mut fb, w, h, cx, cy, s * 0.55, 3.5, 0xFFD9DE, 200)
-        fill_circle(mut fb, w, h, cx, cy, s * 0.26, 0xE01E37, 255)
-        fill_circle(mut fb, w, h, cx, cy, s * 0.12, 0xFFFFFF, 255)
+        ui_ring(mut fb, w, h, cx, cy, s * 0.85, 4.5, color, 255)
+        ui_ring(mut fb, w, h, cx, cy, s * 0.55, 3.5, 0xFFD9DE, 200)
+        ui_circle(mut fb, w, h, cx, cy, s * 0.26, 0xE01E37, 255)
+        ui_circle(mut fb, w, h, cx, cy, s * 0.12, 0xFFFFFF, 255)
     } else if id == UP_SPEED {
         let i: u64 = 0
         while i < 3 {
             let ox = (i.to_f32() - 1.0) * s * 0.42
-            thick_line(mut fb, w, h, Pt { x: cx + ox - s * 0.22, y: cy - s * 0.55 }, Pt { x: cx + ox + s * 0.22, y: cy }, 5.0, color, 255)
-            thick_line(mut fb, w, h, Pt { x: cx + ox + s * 0.22, y: cy }, Pt { x: cx + ox - s * 0.22, y: cy + s * 0.55 }, 5.0, color, 255)
+            ui_line(mut fb, w, h, Pt { x: cx + ox - s * 0.22, y: cy - s * 0.55 }, Pt { x: cx + ox + s * 0.22, y: cy }, 5.0, color, 255)
+            ui_line(mut fb, w, h, Pt { x: cx + ox + s * 0.22, y: cy }, Pt { x: cx + ox - s * 0.22, y: cy + s * 0.55 }, 5.0, color, 255)
             i += 1
         }
     } else if id == UP_VITALITY || id == UP_HEAL {
-        draw_heart(mut fb, w, h, cx, cy + s * 0.08, s * 0.72, color, 255)
-        draw_heart(mut fb, w, h, cx - s * 0.14, cy - s * 0.1, s * 0.4, 0xEFFFF2, 210)
+        ui_heart(mut fb, w, h, cx, cy + s * 0.08, s * 0.72, color, 255)
+        ui_heart(mut fb, w, h, cx - s * 0.14, cy - s * 0.1, s * 0.4, 0xEFFFF2, 210)
         if id == UP_HEAL {
-            fill_rect(mut fb, w, h, (cx - 2.5).to_i64(), (cy - s * 0.32).to_i64(), 5, (s * 0.64).to_i64(), 0x14060F, 255)
-            fill_rect(mut fb, w, h, (cx - s * 0.32).to_i64(), (cy - 2.5).to_i64(), (s * 0.64).to_i64(), 5, 0x14060F, 255)
+            ui_rect_f(mut fb, w, h, cx - 2.5, cy - s * 0.32, 5.0, s * 0.64, 0x14060F, 255)
+            ui_rect_f(mut fb, w, h, cx - s * 0.32, cy - 2.5, s * 0.64, 5.0, 0x14060F, 255)
         }
     } else if id == UP_MAGNET {
         // Horseshoe magnet.
         let i: u64 = 0
-        while i < 13 {
-            let a = 3.1415927 + i.to_f32() / 12.0 * 3.1415927
-            fill_circle(mut fb, w, h, cx + cosf(a) * s * 0.58, cy - s * 0.05 + sinf(a) * s * 0.58, s * 0.24, color, 255)
+        while i < 10 {
+            let a0 = 3.1415927 + i.to_f32() / 10.0 * 3.1415927
+            let a1 = 3.1415927 + (i.to_f32() + 1.0) / 10.0 * 3.1415927
+            ui_line(mut fb, w, h,
+                Pt { x: cx + cosf(a0) * s * 0.58, y: cy - s * 0.05 + sinf(a0) * s * 0.58 },
+                Pt { x: cx + cosf(a1) * s * 0.58, y: cy - s * 0.05 + sinf(a1) * s * 0.58 },
+                s * 0.48, color, 255)
             i += 1
         }
-        fill_rect(mut fb, w, h, (cx - s * 0.82).to_i64(), (cy - s * 0.05).to_i64(), (s * 0.48).to_i64(), (s * 0.62).to_i64(), color, 255)
-        fill_rect(mut fb, w, h, (cx + s * 0.34).to_i64(), (cy - s * 0.05).to_i64(), (s * 0.48).to_i64(), (s * 0.62).to_i64(), color, 255)
-        fill_rect(mut fb, w, h, (cx - s * 0.82).to_i64(), (cy + s * 0.34).to_i64(), (s * 0.48).to_i64(), (s * 0.23).to_i64(), 0xF5EBDD, 255)
-        fill_rect(mut fb, w, h, (cx + s * 0.34).to_i64(), (cy + s * 0.34).to_i64(), (s * 0.48).to_i64(), (s * 0.23).to_i64(), 0xF5EBDD, 255)
+        ui_rect_f(mut fb, w, h, cx - s * 0.82, cy - s * 0.05, s * 0.48, s * 0.62, color, 255)
+        ui_rect_f(mut fb, w, h, cx + s * 0.34, cy - s * 0.05, s * 0.48, s * 0.62, color, 255)
+        ui_rect_f(mut fb, w, h, cx - s * 0.82, cy + s * 0.34, s * 0.48, s * 0.23, 0xF5EBDD, 255)
+        ui_rect_f(mut fb, w, h, cx + s * 0.34, cy + s * 0.34, s * 0.48, s * 0.23, 0xF5EBDD, 255)
     } else {
         // Potency starburst.
         let i: u64 = 0
@@ -1176,11 +1590,11 @@ fn draw_icon(mut fb: [u8], w: i64, h: i64, id: f32, cx: f32, cy: f32, s: f32, ti
             let a = i.to_f32() * 0.7853982 + time * 0.8
             let inner = Pt { x: cx + cosf(a) * s * 0.3, y: cy + sinf(a) * s * 0.3 }
             let outer = Pt { x: cx + cosf(a) * s * 0.88, y: cy + sinf(a) * s * 0.88 }
-            thick_line(mut fb, w, h, inner, outer, 5.5, color, 255)
+            ui_line(mut fb, w, h, inner, outer, 5.5, color, 255)
             i += 1
         }
-        fill_circle(mut fb, w, h, cx, cy, s * 0.36, 0xE01E37, 255)
-        fill_circle(mut fb, w, h, cx - s * 0.1, cy - s * 0.12, s * 0.15, 0xFFD9DE, 255)
+        ui_circle(mut fb, w, h, cx, cy, s * 0.36, 0xE01E37, 255)
+        ui_circle(mut fb, w, h, cx - s * 0.1, cy - s * 0.12, s * 0.15, 0xFFD9DE, 255)
     }
 }
 
@@ -1226,129 +1640,132 @@ fn draw_badge(mut fb: [u8], w: i64, h: i64, st: [f32], id: f32, x: f32, y: f32, 
     let lvl = upgrade_level(st, id)
     let is_new = lvl >= 0.0 && lvl < 0.5
     if is_new {
-        rounded_rect(mut fb, w, h, x, y, bw, bh, 14.0, 0xFFC53D, 255)
-        draw_text(mut fb, w, h, "NEW WEAPON", x + bw * 0.5, y + bh * 0.5 - scale * 3.5, scale, 0x2A1503, 1)
+        ui_rrect(mut fb, w, h, x, y, bw, bh, 14.0, 0xFFC53D, 255)
+        ui_text(mut fb, w, h, "NEW WEAPON", x + bw * 0.5, y + bh * 0.5 - scale * 3.5, scale, 0x2A1503, 1)
         return
     }
-    rounded_rect(mut fb, w, h, x, y, bw, bh, 14.0, color, 255)
-    rounded_rect(mut fb, w, h, x + 2.0, y + 2.0, bw - 4.0, bh - 4.0, 12.0, 0x14060F, 255)
+    ui_rrect(mut fb, w, h, x + 2.0, y + 2.0, bw - 4.0, bh - 4.0, 12.0, 0x14060F, 255)
+    ui_frame(mut fb, w, h, x, y, bw, bh, 14.0, 2.0, color, 255)
     let ty = y + bh * 0.5 - scale * 3.5
     let cursor = x + 15.0
     if lvl >= 0.5 {
-        draw_text(mut fb, w, h, "LV", cursor, ty, scale, 0xB9A3B5, 0)
+        ui_text(mut fb, w, h, "LV", cursor, ty, scale, 0xB9A3B5, 0)
         cursor += text_width("LV", scale) + 7.0
-        draw_number(mut fb, w, h, lvl.to_u64(), cursor, ty, scale, 0xF5EBDD, 0)
+        ui_number(mut fb, w, h, lvl.to_u64(), cursor, ty, scale, 0xF5EBDD, 0)
         cursor += number_width(lvl.to_u64(), scale) + 7.0
-        draw_text(mut fb, w, h, ">", cursor, ty, scale, color, 0)
+        ui_text(mut fb, w, h, ">", cursor, ty, scale, color, 0)
         cursor += text_width(">", scale) + 7.0
-        draw_number(mut fb, w, h, lvl.to_u64() + 1, cursor, ty, scale, color, 0)
+        ui_number(mut fb, w, h, lvl.to_u64() + 1, cursor, ty, scale, color, 0)
     } else {
-        draw_number(mut fb, w, h, badge_cur(st, id), cursor, ty, scale, 0xF5EBDD, 0)
+        ui_number(mut fb, w, h, badge_cur(st, id), cursor, ty, scale, 0xF5EBDD, 0)
         cursor += number_width(badge_cur(st, id), scale)
         if id == UP_DAMAGE {
-            draw_text(mut fb, w, h, "%", cursor, ty, scale, 0xF5EBDD, 0)
+            ui_text(mut fb, w, h, "%", cursor, ty, scale, 0xF5EBDD, 0)
             cursor += text_width("%", scale)
         }
         cursor += 7.0
-        draw_text(mut fb, w, h, ">", cursor, ty, scale, color, 0)
+        ui_text(mut fb, w, h, ">", cursor, ty, scale, color, 0)
         cursor += text_width(">", scale) + 7.0
-        draw_number(mut fb, w, h, badge_next(st, id), cursor, ty, scale, color, 0)
+        ui_number(mut fb, w, h, badge_next(st, id), cursor, ty, scale, color, 0)
         cursor += number_width(badge_next(st, id), scale)
         if id == UP_DAMAGE {
-            draw_text(mut fb, w, h, "%", cursor, ty, scale, color, 0)
+            ui_text(mut fb, w, h, "%", cursor, ty, scale, color, 0)
         }
     }
 }
 
 fn draw_levelup(mut fb: [u8], w: i64, h: i64, st: [f32]) {
-    let vw = w.to_f32()
-    let vh = h.to_f32()
+    let u = ui_u(w, h)
+    let vw = w.to_f32() / u
+    let vh = h.to_f32() / u
     let portrait = vh >= vw
     fill_rect(mut fb, w, h, 0, 0, w, h, 0x0A0208, 202)
-    let card0 = card_rect(0, vw, vh)
+    let card0f = card_rect(0, w.to_f32(), h.to_f32())
+    let card0 = Rect { x: card0f.x / u, y: card0f.y / u, w: card0f.w / u, h: card0f.h / u }
     // Header block sits in the space above the first card (hitboxes fixed).
     let title_scale = if portrait { 4.4 } else { 3.4 }
     let title_y = maxf(16.0, card0.y - if portrait { 122.0 } else { 88.0 })
-    draw_text_shadow(mut fb, w, h, "LEVEL UP", vw * 0.5, title_y, title_scale, 0xFFC53D, 1)
+    ui_text_shadow(mut fb, w, h, "LEVEL UP", vw * 0.5, title_y, title_scale, 0xFFC53D, 1)
     let sub_w = 252.0
     let sub_y = title_y + title_scale * 7.0 + 14.0
     ui_panel(mut fb, w, h, vw * 0.5 - sub_w * 0.5, sub_y, sub_w, 34.0, 17.0, 0x5A2348, 0x180818, 255)
     let sub_group = text_width("LEVEL", 1.7) + 7.0 + number_width(st[S_LEVEL].to_u64(), 2.1)
         + 18.0 + text_width("CHOOSE ONE", 1.7)
     let sx = vw * 0.5 - sub_group * 0.5
-    draw_text(mut fb, w, h, "LEVEL", sx, sub_y + 11.0, 1.7, 0xB9A3B5, 0)
-    draw_number(mut fb, w, h, st[S_LEVEL].to_u64(), sx + text_width("LEVEL", 1.7) + 7.0, sub_y + 9.5, 2.1, 0xFFC53D, 0)
+    ui_text(mut fb, w, h, "LEVEL", sx, sub_y + 11.0, 1.7, 0xB9A3B5, 0)
+    ui_number(mut fb, w, h, st[S_LEVEL].to_u64(), sx + text_width("LEVEL", 1.7) + 7.0, sub_y + 9.5, 2.1, 0xFFC53D, 0)
     draw_diamond(mut fb, w, h, sx + text_width("LEVEL", 1.7) + 7.0 + number_width(st[S_LEVEL].to_u64(), 2.1) + 9.0, sub_y + 17.0, 5.0, 0xFF5A6E, 255)
-    draw_text(mut fb, w, h, "CHOOSE ONE", sx + text_width("LEVEL", 1.7) + 7.0 + number_width(st[S_LEVEL].to_u64(), 2.1) + 18.0, sub_y + 11.0, 1.7, 0xF5EBDD, 0)
+    ui_text(mut fb, w, h, "CHOOSE ONE", sx + text_width("LEVEL", 1.7) + 7.0 + number_width(st[S_LEVEL].to_u64(), 2.1) + 18.0, sub_y + 11.0, 1.7, 0xF5EBDD, 0)
     let i: u64 = 0
     while i < 3 {
         let id = if i == 0 { st[S_CHOICE0] } else if i == 1 { st[S_CHOICE1] } else { st[S_CHOICE2] }
-        let r = card_rect(i, vw, vh)
+        let rf = card_rect(i, w.to_f32(), h.to_f32())
+        let r = Rect { x: rf.x / u, y: rf.y / u, w: rf.w / u, h: rf.h / u }
         let color = upgrade_color(id)
         let lvl = upgrade_level(st, id)
         // Card body: shadow, accent border, plum fill, top gloss band.
-        rounded_rect(mut fb, w, h, r.x, r.y + 7.0, r.w, r.h, 20.0, 0x000000, 160)
-        rounded_rect(mut fb, w, h, r.x, r.y, r.w, r.h, 20.0, color, 255)
-        rounded_rect(mut fb, w, h, r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0, 17.0, 0x22102A, 255)
-        rounded_rect(mut fb, w, h, r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h * 0.4, 17.0, 0xFFFFFF, 10)
+        ui_shadow(mut fb, w, h, r.x, r.y, r.w, r.h, 20.0, 7.0, 160)
+        ui_rrect(mut fb, w, h, r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0, 17.0, 0x22102A, 255)
+        ui_rrect(mut fb, w, h, r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h * 0.36, 17.0, 0xFFFFFF, 9)
+        ui_frame(mut fb, w, h, r.x, r.y, r.w, r.h, 20.0, 3.0, color, 255)
         // Keyboard hint badge, top-right corner.
-        fill_circle(mut fb, w, h, r.x + r.w - 22.0, r.y + 22.0, 13.0, 0x14060F, 255)
-        ring(mut fb, w, h, r.x + r.w - 22.0, r.y + 22.0, 13.0, 2.0, color, 255)
-        draw_number(mut fb, w, h, i + 1, r.x + r.w - 22.0, r.y + 16.5, 1.7, 0xF5EBDD, 1)
+        ui_circle(mut fb, w, h, r.x + r.w - 22.0, r.y + 22.0, 13.0, 0x14060F, 255)
+        ui_ring(mut fb, w, h, r.x + r.w - 22.0, r.y + 22.0, 13.0, 2.0, color, 255)
+        ui_number(mut fb, w, h, i + 1, r.x + r.w - 22.0, r.y + 16.5, 1.7, 0xF5EBDD, 1)
         if portrait {
-            let u = clampf(r.h / 168.0, 0.72, 1.0)
-            draw_icon(mut fb, w, h, id, r.x + 64.0, r.y + r.h * 0.44, 35.0 * u, st[S_PTIME])
+            let k = clampf(r.h / 168.0, 0.72, 1.0)
+            draw_icon(mut fb, w, h, id, r.x + 64.0, r.y + r.h * 0.44, 35.0 * k, st[S_PTIME])
             let tx = r.x + 122.0
-            draw_text(mut fb, w, h, upgrade_name(id), tx, r.y + 24.0 * u, 2.55 * u, 0xF5EBDD, 0)
-            draw_text(mut fb, w, h, upgrade_desc1(st, id), tx, r.y + 58.0 * u, 1.95 * u, color, 0)
-            draw_text(mut fb, w, h, upgrade_desc2(st, id), tx, r.y + 86.0 * u, 1.6 * u, 0xB9A3B5, 0)
-            fill_rect(mut fb, w, h, tx.to_i64(), (r.y + 116.0 * u).to_i64(), (r.x + r.w - 22.0 - tx).to_i64(), 2, 0x48163C, 255)
+            ui_text(mut fb, w, h, upgrade_name(id), tx, r.y + 24.0 * k, 2.55 * k, 0xF5EBDD, 0)
+            ui_text(mut fb, w, h, upgrade_desc1(st, id), tx, r.y + 58.0 * k, 1.95 * k, color, 0)
+            ui_text(mut fb, w, h, upgrade_desc2(st, id), tx, r.y + 86.0 * k, 1.6 * k, 0xB9A3B5, 0)
+            ui_rect_f(mut fb, w, h, tx, r.y + 116.0 * k, r.x + r.w - 22.0 - tx, 2.0, 0x48163C, 255)
             draw_badge(mut fb, w, h, st, id, tx, r.y + r.h - 42.0, 1.8, color)
             if lvl >= 0.0 {
                 let max_level: u64 = if id == UP_BOLT { 8 } else { 5 }
                 draw_pips(mut fb, w, h, r.x + r.w - 24.0 - (max_level - 1).to_f32() * 5.5, r.y + r.h - 28.0, lvl.to_u64(), max_level, color, 11.0, 3.6, true)
             }
         } else {
-            let u = clampf(r.h / 239.0, 0.72, 1.0)
+            let k = clampf(r.h / 300.0, 0.72, 1.05)
             let cx = r.x + r.w * 0.5
-            draw_icon(mut fb, w, h, id, cx, r.y + 60.0 * u, 33.0 * u, st[S_PTIME])
-            draw_text(mut fb, w, h, upgrade_name(id), cx, r.y + 108.0 * u, 2.2 * u, 0xF5EBDD, 1)
-            draw_text(mut fb, w, h, upgrade_desc1(st, id), cx, r.y + 140.0 * u, 1.7 * u, color, 1)
-            draw_text(mut fb, w, h, upgrade_desc2(st, id), cx, r.y + 164.0 * u, 1.45 * u, 0xB9A3B5, 1)
-            fill_rect(mut fb, w, h, (r.x + 24.0).to_i64(), (r.y + 184.0 * u).to_i64(), (r.w - 48.0).to_i64(), 2, 0x48163C, 255)
+            draw_icon(mut fb, w, h, id, cx, r.y + r.h * 0.235, 34.0 * k, st[S_PTIME])
+            ui_text(mut fb, w, h, upgrade_name(id), cx, r.y + r.h * 0.405, 2.35 * k, 0xF5EBDD, 1)
+            ui_text(mut fb, w, h, upgrade_desc1(st, id), cx, r.y + r.h * 0.525, 1.8 * k, color, 1)
+            ui_text(mut fb, w, h, upgrade_desc2(st, id), cx, r.y + r.h * 0.615, 1.5 * k, 0xB9A3B5, 1)
+            ui_rect_f(mut fb, w, h, r.x + 24.0, r.y + r.h * 0.705, r.w - 48.0, 2.0, 0x48163C, 255)
             if lvl >= 0.0 {
                 let max_level: u64 = if id == UP_BOLT { 8 } else { 5 }
-                draw_pips(mut fb, w, h, cx, r.y + 196.0 * u, lvl.to_u64(), max_level, color, 11.0, 3.4, true)
+                draw_pips(mut fb, w, h, cx, r.y + r.h * 0.765, lvl.to_u64(), max_level, color, 11.0, 3.4, true)
             }
-            draw_badge(mut fb, w, h, st, id, cx - badge_width(st, id, 1.7) * 0.5, r.y + r.h - 38.0, 1.7, color)
+            draw_badge(mut fb, w, h, st, id, cx - badge_width(st, id, 1.7) * 0.5, r.y + r.h - 42.0, 1.7, color)
         }
         i += 1
     }
 }
 
 fn draw_stat_chip(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, label: str) {
-    ui_panel(mut fb, w, h, x, y, rw, rh, 16.0, 0x5A2348, 0x1E0B1C, 235)
-    draw_text(mut fb, w, h, label, x + rw * 0.5, y + 13.0, 1.45, 0xB9A3B5, 1)
+    ui_panel(mut fb, w, h, x, y, rw, rh, 16.0, 0x5A2348, 0x1E0B1C, 255)
+    ui_text(mut fb, w, h, label, x + rw * 0.5, y + 13.0, 1.45, 0xB9A3B5, 1)
 }
 
 fn draw_title_hero(mut fb: [u8], w: i64, h: i64, st: [f32], cx: f32, cy: f32, size: f32, orbit_r: f32) {
     let bob = sinf(st[S_PTIME] * 2.2) * 7.0
-    fill_circle(mut fb, w, h, cx, cy + bob, size * 1.9, 0xE01E37, 26)
-    fill_circle(mut fb, w, h, cx, cy + bob, size * 1.45, 0xE01E37, 30)
-    ring(mut fb, w, h, cx, cy + bob, orbit_r, 2.0, 0x8E5A7E, 90)
-    fill_ellipse(mut fb, w, h, cx, cy + size * 1.28, size * 0.95, size * 0.2, 0x000000, 130)
+    ui_circle(mut fb, w, h, cx, cy + bob, size * 1.75, 0xE01E37, 34)
+    ui_ring(mut fb, w, h, cx, cy + bob, orbit_r, 2.0, 0x8E5A7E, 90)
+    ui_ellipse(mut fb, w, h, cx, cy + size * 1.28, size * 0.95, size * 0.2, 0x000000, 130)
     let i: u64 = 0
     while i < 3 {
         let a = st[S_PTIME] * 1.5 + i.to_f32() * 2.0943951
         let ox = cx + cosf(a) * orbit_r
         let oy = cy + bob + sinf(a) * orbit_r * 0.34
-        fill_circle(mut fb, w, h, ox, oy, 17.0, 0xFF3B57, 55)
-        fill_circle(mut fb, w, h, ox, oy, 11.0, 0xE01E37, 255)
-        fill_circle(mut fb, w, h, ox - 3.5, oy - 4.0, 5.0, 0xFF7A8A, 255)
-        fill_circle(mut fb, w, h, ox - 5.0, oy - 6.0, 2.2, 0xFFE3E8, 255)
+        ui_circle(mut fb, w, h, ox, oy, 17.0, 0xFF3B57, 55)
+        ui_circle(mut fb, w, h, ox, oy, 11.0, 0xE01E37, 255)
+        ui_circle(mut fb, w, h, ox - 3.5, oy - 4.0, 5.0, 0xFF7A8A, 255)
+        ui_circle(mut fb, w, h, ox - 5.0, oy - 6.0, 2.2, 0xFFE3E8, 255)
         i += 1
     }
-    draw_player_shape(mut fb, w, h, cx, cy + bob, size, -1.5707963 + sinf(st[S_PTIME] * 1.3) * 0.22, 0.25, st[S_PTIME], 1.0)
+    let u = ui_u(w, h)
+    draw_player_shape(mut fb, w, h, cx * u, (cy + bob) * u, size * u, -1.5707963 + sinf(st[S_PTIME] * 1.3) * 0.22, 0.25, st[S_PTIME], 1.0)
 }
 
 fn draw_title_stats(mut fb: [u8], w: i64, h: i64, st: [f32], cx: f32, y: f32, total_w: f32, chip_h: f32) {
@@ -1359,46 +1776,47 @@ fn draw_title_stats(mut fb: [u8], w: i64, h: i64, st: [f32], cx: f32, y: f32, to
     draw_stat_chip(mut fb, w, h, x0, y, chip_w, chip_h, if has_win { "FASTEST WIN" } else { "BEST TIME" })
     draw_stat_chip(mut fb, w, h, x0 + chip_w + gap, y, chip_w, chip_h, "BEST KILLS")
     if has_win {
-        draw_time(mut fb, w, h, st[S_BEST_WIN_T], x0 + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0xFFC53D, 1)
-        draw_grouped(mut fb, w, h, st[S_BEST_K].to_u64(), x0 + chip_w + gap + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0xFFC53D, 1)
+        ui_time(mut fb, w, h, st[S_BEST_WIN_T], x0 + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0xFFC53D, 1)
+        ui_grouped(mut fb, w, h, st[S_BEST_K].to_u64(), x0 + chip_w + gap + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0xFFC53D, 1)
     } else if st[S_BEST_T] > 0.5 {
-        draw_time(mut fb, w, h, st[S_BEST_T], x0 + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0xFFC53D, 1)
-        draw_grouped(mut fb, w, h, st[S_BEST_K].to_u64(), x0 + chip_w + gap + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0xFFC53D, 1)
+        ui_time(mut fb, w, h, st[S_BEST_T], x0 + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0xFFC53D, 1)
+        ui_grouped(mut fb, w, h, st[S_BEST_K].to_u64(), x0 + chip_w + gap + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0xFFC53D, 1)
     } else {
-        draw_text(mut fb, w, h, "-:--", x0 + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0x8E5A7E, 1)
-        draw_number(mut fb, w, h, 0, x0 + chip_w + gap + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0x8E5A7E, 1)
+        ui_text(mut fb, w, h, "-:--", x0 + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0x8E5A7E, 1)
+        ui_number(mut fb, w, h, 0, x0 + chip_w + gap + chip_w * 0.5, y + chip_h - 38.0, 2.7, 0x8E5A7E, 1)
     }
 }
 
 fn draw_title_controls(mut fb: [u8], w: i64, h: i64, st: [f32], cx: f32, y: f32, total_w: f32, panel_h: f32) {
     let x0 = cx - total_w * 0.5
-    ui_panel(mut fb, w, h, x0, y, total_w, panel_h, 16.0, 0x5A2348, 0x1E0B1C, 235)
+    ui_panel(mut fb, w, h, x0, y, total_w, panel_h, 16.0, 0x5A2348, 0x1E0B1C, 255)
     // Joystick pictogram: base ring, direction ticks, offset knob.
     let jx = x0 + 52.0
     let jy = y + panel_h * 0.5
-    fill_circle(mut fb, w, h, jx, jy, 27.0, 0x14060F, 255)
-    ring(mut fb, w, h, jx, jy, 27.0, 2.5, 0xB9A3B5, 200)
+    ui_circle(mut fb, w, h, jx, jy, 27.0, 0x14060F, 255)
+    ui_ring(mut fb, w, h, jx, jy, 27.0, 2.5, 0xB9A3B5, 200)
     let i: u64 = 0
     while i < 4 {
         let a = i.to_f32() * 1.5707963 + 0.7853982
-        fill_circle(mut fb, w, h, jx + cosf(a) * 21.0, jy + sinf(a) * 21.0, 2.2, 0x8E5A7E, 255)
+        ui_circle(mut fb, w, h, jx + cosf(a) * 21.0, jy + sinf(a) * 21.0, 2.2, 0x8E5A7E, 255)
         i += 1
     }
     let ka = st[S_PTIME] * 1.1
     let kx = jx + cosf(ka) * 11.0
     let ky = jy + sinf(ka) * 11.0
-    fill_circle(mut fb, w, h, kx, ky + 3.0, 14.0, 0x000000, 120)
-    fill_circle(mut fb, w, h, kx, ky, 14.0, 0xE01E37, 255)
-    fill_circle(mut fb, w, h, kx - 4.0, ky - 5.0, 6.0, 0xFF7A8A, 255)
-    fill_circle(mut fb, w, h, kx - 6.0, ky - 7.0, 2.6, 0xFFE3E8, 255)
+    ui_circle(mut fb, w, h, kx, ky + 3.0, 14.0, 0x000000, 120)
+    ui_circle(mut fb, w, h, kx, ky, 14.0, 0xE01E37, 255)
+    ui_circle(mut fb, w, h, kx - 4.0, ky - 5.0, 6.0, 0xFF7A8A, 255)
+    ui_circle(mut fb, w, h, kx - 6.0, ky - 7.0, 2.6, 0xFFE3E8, 255)
     let tx = x0 + 98.0
-    draw_text(mut fb, w, h, "DRAG TO MOVE", tx, y + panel_h * 0.5 - 24.0, 2.0, 0xF5EBDD, 0)
-    draw_text(mut fb, w, h, "WEAPONS FIRE THEMSELVES", tx, y + panel_h * 0.5 + 6.0, 1.5, 0xB9A3B5, 0)
+    ui_text(mut fb, w, h, "DRAG TO MOVE", tx, y + panel_h * 0.5 - 24.0, 2.0, 0xF5EBDD, 0)
+    ui_text(mut fb, w, h, "WEAPONS FIRE THEMSELVES", tx, y + panel_h * 0.5 + 6.0, 1.5, 0xB9A3B5, 0)
 }
 
 fn draw_title(mut fb: [u8], w: i64, h: i64, st: [f32]) {
-    let vw = w.to_f32()
-    let vh = h.to_f32()
+    let u = ui_u(w, h)
+    let vw = w.to_f32() / u
+    let vh = h.to_f32() / u
     let portrait = vh >= vw
     let pulse = 0.5 + 0.5 * sinf(st[S_PTIME] * 3.4)
     if portrait {
@@ -1406,36 +1824,37 @@ fn draw_title(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         draw_title_hero(mut fb, w, h, st, vw * 0.5, vh * 0.225, 54.0, 108.0)
         let title_scale = clampf(vw / 80.0, 3.6, 4.9)
         let title_y = vh * 0.365
-        draw_text_shadow(mut fb, w, h, "TRANSFUSION", vw * 0.5, title_y, title_scale, 0xFF4459, 1)
-        draw_text(mut fb, w, h, "SURVIVE THE SWARM", vw * 0.5, title_y + title_scale * 8.2, 2.0, 0xFFC53D, 1)
+        ui_text_shadow(mut fb, w, h, "TRANSFUSION", vw * 0.5, title_y, title_scale, 0xFF4459, 1)
+        ui_text(mut fb, w, h, "SURVIVE THE SWARM", vw * 0.5, title_y + title_scale * 8.2, 2.0, 0xFFC53D, 1)
         let div_y = title_y + title_scale * 8.2 + 34.0
-        fill_rect(mut fb, w, h, (vw * 0.5 - 92.0).to_i64(), div_y.to_i64(), 72, 2, 0x5A2348, 255)
-        fill_rect(mut fb, w, h, (vw * 0.5 + 20.0).to_i64(), div_y.to_i64(), 72, 2, 0x5A2348, 255)
+        ui_rect_f(mut fb, w, h, vw * 0.5 - 92.0, div_y, 72.0, 2.0, 0x5A2348, 255)
+        ui_rect_f(mut fb, w, h, vw * 0.5 + 20.0, div_y, 72.0, 2.0, 0x5A2348, 255)
         draw_diamond(mut fb, w, h, vw * 0.5, div_y + 1.0, 7.0, 0xFF5A6E, 255)
         draw_title_stats(mut fb, w, h, st, vw * 0.5, vh * 0.535, vw - 56.0, 78.0)
         draw_title_controls(mut fb, w, h, st, vw * 0.5, vh * 0.655, vw - 56.0, 84.0)
         draw_big_button(mut fb, w, h, vw * 0.5, vh * 0.815, 276.0, 68.0, "TAP TO START", 2.5, pulse, false)
-        draw_text(mut fb, w, h, "WRITTEN IN BLOOD", vw * 0.5, vh * 0.905, 1.45, 0x8E5A7E, 1)
+        ui_text(mut fb, w, h, "WRITTEN IN BLOOD", vw * 0.5, vh * 0.905, 1.45, 0x8E5A7E, 1)
     } else {
         // Two columns: hero + title left, stats + controls + button right.
         let left_cx = vw * 0.26
         draw_title_hero(mut fb, w, h, st, left_cx, vh * 0.34, 46.0, 118.0)
         let title_scale = clampf(vw / 190.0, 3.4, 4.4)
-        draw_text_shadow(mut fb, w, h, "TRANSFUSION", left_cx, vh * 0.63, title_scale, 0xFF4459, 1)
-        draw_text(mut fb, w, h, "SURVIVE THE SWARM", left_cx, vh * 0.63 + title_scale * 8.2, 1.8, 0xFFC53D, 1)
+        ui_text_shadow(mut fb, w, h, "TRANSFUSION", left_cx, vh * 0.63, title_scale, 0xFF4459, 1)
+        ui_text(mut fb, w, h, "SURVIVE THE SWARM", left_cx, vh * 0.63 + title_scale * 8.2, 1.8, 0xFFC53D, 1)
         let right_cx = vw * 0.71
         let col_w = minf(400.0, vw * 0.44)
         draw_title_stats(mut fb, w, h, st, right_cx, vh * 0.10, col_w, 72.0)
         draw_title_controls(mut fb, w, h, st, right_cx, vh * 0.36, col_w, 80.0)
         draw_big_button(mut fb, w, h, right_cx, vh * 0.72, 276.0, 64.0, "TAP TO START", 2.5, pulse, false)
-        draw_text(mut fb, w, h, "WRITTEN IN BLOOD", right_cx, vh * 0.90, 1.4, 0x8E5A7E, 1)
+        ui_text(mut fb, w, h, "WRITTEN IN BLOOD", right_cx, vh * 0.90, 1.4, 0x8E5A7E, 1)
     }
     draw_mute(mut fb, w, h, st)
 }
 
 fn draw_gameover(mut fb: [u8], w: i64, h: i64, st: [f32]) {
-    let vw = w.to_f32()
-    let vh = h.to_f32()
+    let u = ui_u(w, h)
+    let vw = w.to_f32() / u
+    let vh = h.to_f32() / u
     let portrait = vh >= vw
     let fade = clampf(st[S_OVER_T] / 0.9, 0.0, 1.0)
     fill_rect(mut fb, w, h, 0, 0, w, h, 0x0A0208, (168.0 * fade).to_u64())
@@ -1443,23 +1862,23 @@ fn draw_gameover(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let ph = if portrait { minf(504.0, vh - 88.0) } else { vh - 36.0 }
     let px = vw * 0.5 - pw * 0.5
     let py = vh * 0.5 - ph * 0.5
-    let u = clampf(ph / 504.0, 0.68, 1.0)
-    rounded_rect(mut fb, w, h, px, py + 8.0, pw, ph, 22.0, 0x000000, 160)
+    let k = clampf(ph / 504.0, 0.68, 1.0)
+    ui_shadow(mut fb, w, h, px, py, pw, ph, 22.0, 8.0, 160)
     ui_panel(mut fb, w, h, px, py, pw, ph, 22.0, 0xE63950, 0x1E0B1C, 255)
-    draw_player_shape(mut fb, w, h, vw * 0.5, py + 54.0 * u, 27.0 * u, -1.5707963, 0.1, st[S_PTIME], fade)
-    draw_text_shadow(mut fb, w, h, "FLATLINED", vw * 0.5, py + 96.0 * u, 3.9 * u, 0xFF4459, 1)
+    draw_player_shape(mut fb, w, h, vw * 0.5 * u, (py + 54.0 * k) * u, 27.0 * k * u, -1.5707963, 0.1, st[S_PTIME], fade)
+    ui_text_shadow(mut fb, w, h, "FLATLINED", vw * 0.5, py + 96.0 * k, 3.9 * k, 0xFF4459, 1)
     // New-best badge (best values already include this run once the shell
     // has saved it, so matching the best time means this run set it).
     let is_best = st[S_TIME] > 10.0 && st[S_TIME] >= st[S_BEST_T] - 1.0
     if is_best {
         let bw = text_width("NEW BEST", 1.8) + 44.0
-        rounded_rect(mut fb, w, h, vw * 0.5 - bw * 0.5, py + 140.0 * u, bw, 30.0, 15.0, 0xFFC53D, 255)
-        draw_diamond(mut fb, w, h, vw * 0.5 - bw * 0.5 + 17.0, py + 140.0 * u + 15.0, 6.0, 0x2A1503, 255)
-        draw_text(mut fb, w, h, "NEW BEST", vw * 0.5 + 8.0, py + 140.0 * u + 8.5, 1.8, 0x2A1503, 1)
+        ui_rrect(mut fb, w, h, vw * 0.5 - bw * 0.5, py + 140.0 * k, bw, 30.0, 15.0, 0xFFC53D, 255)
+        draw_diamond(mut fb, w, h, vw * 0.5 - bw * 0.5 + 17.0, py + 140.0 * k + 15.0, 6.0, 0x2A1503, 255)
+        ui_text(mut fb, w, h, "NEW BEST", vw * 0.5 + 8.0, py + 140.0 * k + 8.5, 1.8, 0x2A1503, 1)
     } else {
-        let div_y = py + 152.0 * u
-        fill_rect(mut fb, w, h, (vw * 0.5 - 92.0).to_i64(), div_y.to_i64(), 72, 2, 0x5A2348, 255)
-        fill_rect(mut fb, w, h, (vw * 0.5 + 20.0).to_i64(), div_y.to_i64(), 72, 2, 0x5A2348, 255)
+        let div_y = py + 152.0 * k
+        ui_rect_f(mut fb, w, h, vw * 0.5 - 92.0, div_y, 72.0, 2.0, 0x5A2348, 255)
+        ui_rect_f(mut fb, w, h, vw * 0.5 + 20.0, div_y, 72.0, 2.0, 0x5A2348, 255)
         draw_diamond(mut fb, w, h, vw * 0.5, div_y + 1.0, 7.0, 0xFF5A6E, 255)
     }
     // Stats grid, 2x2 aligned blocks.
@@ -1467,94 +1886,85 @@ fn draw_gameover(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let gw = pw - 48.0
     let gap = 14.0
     let block_w = (gw - gap) * 0.5
-    let block_h = 88.0 * u
-    let gy = py + 186.0 * u
+    let block_h = 94.0 * k
+    let gy = py + 186.0 * k
     draw_stat_chip(mut fb, w, h, gx, gy, block_w, block_h, "SURVIVED")
-    draw_time(mut fb, w, h, st[S_TIME], gx + block_w * 0.5, gy + block_h - 40.0 * u, 2.7 * u, 0xF5EBDD, 1)
+    ui_time(mut fb, w, h, st[S_TIME], gx + block_w * 0.5, gy + block_h - 40.0 * k, 2.7 * k, 0xF5EBDD, 1)
     draw_stat_chip(mut fb, w, h, gx + block_w + gap, gy, block_w, block_h, "KILLS")
-    draw_grouped(mut fb, w, h, st[S_KILLS].to_u64(), gx + block_w + gap + block_w * 0.5, gy + block_h - 40.0 * u, 2.7 * u, 0xFFC53D, 1)
+    ui_grouped(mut fb, w, h, st[S_KILLS].to_u64(), gx + block_w + gap + block_w * 0.5, gy + block_h - 40.0 * k, 2.7 * k, 0xFFC53D, 1)
     let gy2 = gy + block_h + gap
     draw_stat_chip(mut fb, w, h, gx, gy2, block_w, block_h, "LEVEL")
-    draw_number(mut fb, w, h, st[S_LEVEL].to_u64(), gx + block_w * 0.5, gy2 + block_h - 40.0 * u, 2.7 * u, 0xF5EBDD, 1)
+    ui_number(mut fb, w, h, st[S_LEVEL].to_u64(), gx + block_w * 0.5, gy2 + block_h - 40.0 * k, 2.7 * k, 0xF5EBDD, 1)
     draw_stat_chip(mut fb, w, h, gx + block_w + gap, gy2, block_w, block_h, "FASTEST WIN")
     if block_h > 64.0 {
-        draw_time(mut fb, w, h, if st[S_BEST_WIN_T] > 0.5 { st[S_BEST_WIN_T] } else { st[S_TIME] }, gx + block_w + gap + block_w * 0.5, gy2 + block_h - 52.0 * u, 2.3 * u, 0xFFC53D, 1)
+        ui_time(mut fb, w, h, if st[S_BEST_WIN_T] > 0.5 { st[S_BEST_WIN_T] } else { st[S_TIME] }, gx + block_w + gap + block_w * 0.5, gy2 + block_h - 52.0 * k, 2.3 * k, 0xFFC53D, 1)
         let best_kills_w = grouped_width(st[S_BEST_K].to_u64(), 1.5) + 7.0 + text_width("KILLS", 1.5)
         let bk_x = gx + block_w + gap + block_w * 0.5 - best_kills_w * 0.5
-        draw_grouped(mut fb, w, h, st[S_BEST_K].to_u64(), bk_x, gy2 + block_h - 26.0 * u, 1.5, 0xFFC53D, 0)
-        draw_text(mut fb, w, h, "KILLS", bk_x + grouped_width(st[S_BEST_K].to_u64(), 1.5) + 7.0, gy2 + block_h - 26.0 * u, 1.5, 0xB9A3B5, 0)
+        ui_grouped(mut fb, w, h, st[S_BEST_K].to_u64(), bk_x, gy2 + block_h - 26.0 * k, 1.5, 0xFFC53D, 0)
+        ui_text(mut fb, w, h, "KILLS", bk_x + grouped_width(st[S_BEST_K].to_u64(), 1.5) + 7.0, gy2 + block_h - 26.0 * k, 1.5, 0xB9A3B5, 0)
     } else {
-        draw_time(mut fb, w, h, st[S_BEST_T], gx + block_w + gap + block_w * 0.5, gy2 + block_h - 34.0 * u, 2.3 * u, 0xFFC53D, 1)
+        ui_time(mut fb, w, h, st[S_BEST_T], gx + block_w + gap + block_w * 0.5, gy2 + block_h - 34.0 * k, 2.3 * k, 0xFFC53D, 1)
     }
     let pulse = 0.5 + 0.5 * sinf(st[S_PTIME] * 3.4)
-    draw_big_button(mut fb, w, h, vw * 0.5, py + ph - 52.0 * u, 264.0, 62.0, "TAP TO RETRY", 2.4, pulse, st[S_OVER_T] <= 1.1)
+    draw_big_button(mut fb, w, h, vw * 0.5, py + ph - 52.0 * k, 264.0, 62.0, "TAP TO RETRY", 2.4, pulse, st[S_OVER_T] <= 1.1)
     draw_mute(mut fb, w, h, st)
 }
 
 fn draw_victory(mut fb: [u8], w: i64, h: i64, st: [f32]) {
-    let vw = w.to_f32()
-    let vh = h.to_f32()
+    let u = ui_u(w, h)
+    let vw = w.to_f32() / u
     let fade = clampf(st[S_OVER_T] / 0.9, 0.0, 1.0)
     fill_rect(mut fb, w, h, 0, 0, w, h, 0x0A0208, (150.0 * fade).to_u64())
-    let p = win_panel_rect(vw, vh)
-    let u = clampf(p.h / 560.0, 0.6, 1.0)
-    rounded_rect(mut fb, w, h, p.x, p.y + 8.0, p.w, p.h, 22.0, 0x000000, 160)
+    let pf = win_panel_rect(w.to_f32(), h.to_f32())
+    let p = Rect { x: pf.x / u, y: pf.y / u, w: pf.w / u, h: pf.h / u }
+    let k = clampf(p.h / 560.0, 0.6, 1.0)
+    ui_shadow(mut fb, w, h, p.x, p.y, p.w, p.h, 22.0, 8.0, 160)
     ui_panel(mut fb, w, h, p.x, p.y, p.w, p.h, 22.0, 0xFFC53D, 0x1E0B1C, 255)
-    draw_player_shape(mut fb, w, h, vw * 0.5, p.y + 58.0 * u, 30.0 * u, -1.5707963, 0.3, st[S_PTIME], fade)
-    draw_text_shadow(mut fb, w, h, "YOU WIN", vw * 0.5, p.y + 102.0 * u, 4.6 * u, 0xFFC53D, 1)
-    draw_text(mut fb, w, h, "FULLY TRANSFUSED", vw * 0.5, p.y + 102.0 * u + 42.0 * u, 1.9, 0xFF8FA3, 1)
+    draw_player_shape(mut fb, w, h, vw * 0.5 * u, (p.y + 58.0 * k) * u, 30.0 * k * u, -1.5707963, 0.3, st[S_PTIME], fade)
+    ui_text_shadow(mut fb, w, h, "YOU WIN", vw * 0.5, p.y + 102.0 * k, 4.6 * k, 0xFFC53D, 1)
+    ui_text(mut fb, w, h, "FULLY TRANSFUSED", vw * 0.5, p.y + 102.0 * k + 42.0 * k, 1.9, 0xFF8FA3, 1)
     let gx = p.x + 24.0
     let gw = p.w - 48.0
     let gap = 14.0
     let block_w = (gw - gap) * 0.5
-    let block_h = 84.0 * u
-    let gy = p.y + 178.0 * u
+    let block_h = 92.0 * k
+    let gy = p.y + 178.0 * k
     draw_stat_chip(mut fb, w, h, gx, gy, block_w, block_h, "TIME")
-    draw_time(mut fb, w, h, st[S_TIME], gx + block_w * 0.5, gy + block_h - 40.0 * u, 2.7 * u, 0xF5EBDD, 1)
+    ui_time(mut fb, w, h, st[S_TIME], gx + block_w * 0.5, gy + block_h - 40.0 * k, 2.7 * k, 0xF5EBDD, 1)
     draw_stat_chip(mut fb, w, h, gx + block_w + gap, gy, block_w, block_h, "KILLS")
-    draw_grouped(mut fb, w, h, st[S_KILLS].to_u64(), gx + block_w + gap + block_w * 0.5, gy + block_h - 40.0 * u, 2.7 * u, 0xFFC53D, 1)
+    ui_grouped(mut fb, w, h, st[S_KILLS].to_u64(), gx + block_w + gap + block_w * 0.5, gy + block_h - 40.0 * k, 2.7 * k, 0xFFC53D, 1)
     let gy2 = gy + block_h + gap
     draw_stat_chip(mut fb, w, h, gx, gy2, block_w, block_h, "LEVEL")
-    draw_number(mut fb, w, h, st[S_LEVEL].to_u64(), gx + block_w * 0.5, gy2 + block_h - 40.0 * u, 2.7 * u, 0xF5EBDD, 1)
+    ui_number(mut fb, w, h, st[S_LEVEL].to_u64(), gx + block_w * 0.5, gy2 + block_h - 40.0 * k, 2.7 * k, 0xF5EBDD, 1)
     draw_stat_chip(mut fb, w, h, gx + block_w + gap, gy2, block_w, block_h, "FASTEST WIN")
     if block_h > 64.0 {
-        draw_time(mut fb, w, h, if st[S_BEST_WIN_T] > 0.5 { st[S_BEST_WIN_T] } else { st[S_TIME] }, gx + block_w + gap + block_w * 0.5, gy2 + block_h - 52.0 * u, 2.3 * u, 0xFFC53D, 1)
+        ui_time(mut fb, w, h, if st[S_BEST_WIN_T] > 0.5 { st[S_BEST_WIN_T] } else { st[S_TIME] }, gx + block_w + gap + block_w * 0.5, gy2 + block_h - 52.0 * k, 2.3 * k, 0xFFC53D, 1)
         let best_kills_w = grouped_width(st[S_BEST_K].to_u64(), 1.5) + 7.0 + text_width("KILLS", 1.5)
         let bk_x = gx + block_w + gap + block_w * 0.5 - best_kills_w * 0.5
-        draw_grouped(mut fb, w, h, st[S_BEST_K].to_u64(), bk_x, gy2 + block_h - 26.0 * u, 1.5, 0xFFC53D, 0)
-        draw_text(mut fb, w, h, "KILLS", bk_x + grouped_width(st[S_BEST_K].to_u64(), 1.5) + 7.0, gy2 + block_h - 26.0 * u, 1.5, 0xB9A3B5, 0)
+        ui_grouped(mut fb, w, h, st[S_BEST_K].to_u64(), bk_x, gy2 + block_h - 26.0 * k, 1.5, 0xFFC53D, 0)
+        ui_text(mut fb, w, h, "KILLS", bk_x + grouped_width(st[S_BEST_K].to_u64(), 1.5) + 7.0, gy2 + block_h - 26.0 * k, 1.5, 0xB9A3B5, 0)
     } else {
-        draw_time(mut fb, w, h, if st[S_BEST_WIN_T] > 0.5 { st[S_BEST_WIN_T] } else { st[S_TIME] }, gx + block_w + gap + block_w * 0.5, gy2 + block_h - 34.0 * u, 2.3 * u, 0xFFC53D, 1)
+        ui_time(mut fb, w, h, if st[S_BEST_WIN_T] > 0.5 { st[S_BEST_WIN_T] } else { st[S_TIME] }, gx + block_w + gap + block_w * 0.5, gy2 + block_h - 34.0 * k, 2.3 * k, 0xFFC53D, 1)
     }
     let pulse = 0.5 + 0.5 * sinf(st[S_PTIME] * 3.4)
     let dim = st[S_OVER_T] <= 1.4
-    let b0 = win_button_rect(0, vw, vh)
+    let b0f = win_button_rect(0, w.to_f32(), h.to_f32())
+    let b0 = Rect { x: b0f.x / u, y: b0f.y / u, w: b0f.w / u, h: b0f.h / u }
     draw_big_button(mut fb, w, h, b0.x + b0.w * 0.5, b0.y + b0.h * 0.5, b0.w, b0.h, "PLAY AGAIN", 2.4, pulse, dim)
-    let b1 = win_button_rect(1, vw, vh)
+    let b1f = win_button_rect(1, w.to_f32(), h.to_f32())
+    let b1 = Rect { x: b1f.x / u, y: b1f.y / u, w: b1f.w / u, h: b1f.h / u }
     // Secondary button: dark plum with gold border, same hitbox.
-    rounded_rect(mut fb, w, h, b1.x, b1.y + 6.0, b1.w, b1.h, b1.h * 0.5, 0x000000, 140)
-    rounded_rect(mut fb, w, h, b1.x, b1.y, b1.w, b1.h, b1.h * 0.5, 0xFFC53D, 255)
-    rounded_rect(mut fb, w, h, b1.x + 2.5, b1.y + 2.5, b1.w - 5.0, b1.h - 5.0, b1.h * 0.5 - 2.5, 0x2A1503, 255)
-    draw_text(mut fb, w, h, "CONTINUE ENDLESS", b1.x + b1.w * 0.5, b1.y + b1.h * 0.5 - 8.0, 2.1, 0xFFC53D, 1)
+    ui_shadow(mut fb, w, h, b1.x, b1.y, b1.w, b1.h, b1.h * 0.5, 6.0, 140)
+    ui_rrect(mut fb, w, h, b1.x + 2.5, b1.y + 2.5, b1.w - 5.0, b1.h - 5.0, b1.h * 0.5 - 2.5, 0x2A1503, 255)
+    ui_frame(mut fb, w, h, b1.x, b1.y, b1.w, b1.h, b1.h * 0.5, 2.5, 0xFFC53D, 255)
+    ui_text(mut fb, w, h, "CONTINUE ENDLESS", b1.x + b1.w * 0.5, b1.y + b1.h * 0.5 - 8.0, 2.1, 0xFFC53D, 1)
     if dim {
-        rounded_rect(mut fb, w, h, b1.x, b1.y, b1.w, b1.h, b1.h * 0.5, 0x0A0208, 150)
+        ui_rrect(mut fb, w, h, b1.x, b1.y, b1.w, b1.h, b1.h * 0.5, 0x0A0208, 150)
     }
     draw_mute(mut fb, w, h, st)
 }
 
 fn draw_vignette(mut fb: [u8], w: i64, h: i64, st: [f32]) {
-    let layers: i64 = 6
-    let i: i64 = 0
-    while i < layers {
-        let inset = i * 10
-        let alpha = (20 - i * 2).to_u64()
-        fill_rect(mut fb, w, h, inset, inset, w - inset * 2, 10, 0x000000, alpha)
-        fill_rect(mut fb, w, h, inset, h - inset - 10, w - inset * 2, 10, 0x000000, alpha)
-        fill_rect(mut fb, w, h, inset, inset, 10, h - inset * 2, 0x000000, alpha)
-        fill_rect(mut fb, w, h, w - inset - 10, inset, 10, h - inset * 2, 0x000000, alpha)
-        i += 1
-    }
-    // Hurt flash + low-HP pulse.
     let hurt = st[S_HURT_T] / 0.45
     let low = if st[S_PHASE] == PHASE_PLAY && st[S_HP] < st[S_MAXHP] * 0.28 {
         0.35 + 0.3 * sinf(st[S_PTIME] * 6.0)
@@ -1562,17 +1972,28 @@ fn draw_vignette(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         0.0
     }
     let intensity = clampf(hurt + low, 0.0, 1.0)
-    if intensity > 0.02 {
-        let j: i64 = 0
-        while j < 7 {
-            let inset = j * 8
-            let alpha = ((7 - j).to_f32() * 13.0 * intensity).to_u64()
-            fill_rect(mut fb, w, h, inset, inset, w - inset * 2, 8, 0xC40E2E, alpha)
-            fill_rect(mut fb, w, h, inset, h - inset - 8, w - inset * 2, 8, 0xC40E2E, alpha)
-            fill_rect(mut fb, w, h, inset, inset, 8, h - inset * 2, 0xC40E2E, alpha)
-            fill_rect(mut fb, w, h, w - inset - 8, inset, 8, h - inset * 2, 0xC40E2E, alpha)
-            j += 1
+    let depth = (42.0 * ui_u(w, h)).to_i64()
+    let d: i64 = 0
+    while d < depth && d * 2 < w && d * 2 < h {
+        let t = d.to_f32() / depth.to_f32()
+        let fall = (1.0 - t) * (1.0 - t)
+        let alpha = (24.0 * fall + 0.5).to_u64()
+        if alpha > 0 {
+            fill_rect(mut fb, w, h, d, d, w - d * 2, 1, 0x000000, alpha)
+            fill_rect(mut fb, w, h, d, h - d - 1, w - d * 2, 1, 0x000000, alpha)
+            fill_rect(mut fb, w, h, d, d + 1, 1, h - d * 2 - 2, 0x000000, alpha)
+            fill_rect(mut fb, w, h, w - d - 1, d + 1, 1, h - d * 2 - 2, 0x000000, alpha)
         }
+        if intensity > 0.02 {
+            let ralpha = (95.0 * intensity * fall * (1.15 - 0.55 * t) + 0.5).to_u64()
+            if ralpha > 0 {
+                fill_rect(mut fb, w, h, d, d, w - d * 2, 1, 0xC40E2E, ralpha)
+                fill_rect(mut fb, w, h, d, h - d - 1, w - d * 2, 1, 0xC40E2E, ralpha)
+                fill_rect(mut fb, w, h, d, d + 1, 1, h - d * 2 - 2, 0xC40E2E, ralpha)
+                fill_rect(mut fb, w, h, w - d - 1, d + 1, 1, h - d * 2 - 2, 0xC40E2E, ralpha)
+            }
+        }
+        d += 1
     }
     if st[S_FLASH] > 0.02 {
         fill_rect(mut fb, w, h, 0, 0, w, h, 0xFFC53D, (st[S_FLASH] * 46.0).to_u64())
@@ -1615,26 +2036,29 @@ pub fn render(mut fb: [u8], st: [f32], w: i64, h: i64) {
         let blink = if st[S_IFRAME] > 0.0 && sinf(st[S_PTIME] * 34.0) > 0.25 { 0.45 } else { 1.0 }
         draw_player_shape(mut fb, w, h, p.x, p.y, PLAYER_R * 1.18 * scale, st[S_FACE], st[S_SQUASH], st[S_PTIME], blink)
     }
-    draw_vignette(mut fb, w, h, st)
+    if st[S_PHASE] == PHASE_PLAY || st[S_PHASE] == PHASE_TITLE {
+        draw_vignette(mut fb, w, h, st)
+    }
     if st[S_PHASE] == PHASE_PLAY {
         draw_hud(mut fb, w, h, st)
         // Floating joystick.
         if st[S_JOY_ON] > 0.5 && st[S_PHASE] == PHASE_PLAY {
             let bx = st[S_JOY_BX]
             let by = st[S_JOY_BY]
-            fill_circle(mut fb, w, h, bx, by, 42.0, 0x14060F, 80)
-            ring(mut fb, w, h, bx, by, 42.0, 2.5, 0xF5EBDD, 110)
+            let ju = ui_u(w, h)
+            fill_circle(mut fb, w, h, bx, by, 42.0 * ju, 0x14060F, 80)
+            ring(mut fb, w, h, bx, by, 42.0 * ju, 2.5 * ju, 0xF5EBDD, 110)
             let ti: u64 = 0
             while ti < 4 {
                 let ta = ti.to_f32() * 1.5707963 + 0.7853982
-                fill_circle(mut fb, w, h, bx + cosf(ta) * 34.0, by + sinf(ta) * 34.0, 2.6, 0xF5EBDD, 90)
+                fill_circle(mut fb, w, h, bx + cosf(ta) * 34.0 * ju, by + sinf(ta) * 34.0 * ju, 2.6 * ju, 0xF5EBDD, 90)
                 ti += 1
             }
-            let kx = bx + st[S_JOY_X] * 30.0
-            let ky = by + st[S_JOY_Y] * 30.0
-            fill_circle(mut fb, w, h, kx, ky, 19.0, 0xE01E37, 165)
-            fill_circle(mut fb, w, h, kx - 5.0, ky - 6.0, 8.0, 0xFF7A8A, 200)
-            fill_circle(mut fb, w, h, kx - 7.0, ky - 8.0, 3.2, 0xFFE3E8, 255)
+            let kx = bx + st[S_JOY_X] * 30.0 * ju
+            let ky = by + st[S_JOY_Y] * 30.0 * ju
+            fill_circle(mut fb, w, h, kx, ky, 19.0 * ju, 0xE01E37, 165)
+            fill_circle(mut fb, w, h, kx - 5.0 * ju, ky - 6.0 * ju, 8.0 * ju, 0xFF7A8A, 200)
+            fill_circle(mut fb, w, h, kx - 7.0 * ju, ky - 8.0 * ju, 3.2 * ju, 0xFFE3E8, 255)
         }
     }
     if st[S_PHASE] == PHASE_TITLE {

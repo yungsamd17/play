@@ -1,7 +1,8 @@
 namespace transfusion
 
 // 5x7 bitmap font, packed 35 bits per glyph (row-major).
-// Generated table; draw_text lives in render.blood.
+// Generated table; render.blood draws glyphs with box-filter coverage
+// anti-aliasing, so edges stay smooth at any scale.
 pub fn glyph(code: u64) -> u64 {
     match code {
         65 => 15621670449

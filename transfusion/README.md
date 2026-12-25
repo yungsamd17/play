@@ -63,10 +63,17 @@ self-contained file that also works offline.
 - `render.blood` - software renderer: vessel background, layered-shape
   player/enemies/pickups, particles, HUD panel with weapon slots, title,
   level-up cards, boss HP bar, victory and game-over panels, all drawn
-  by Blood.
-- `font.blood` - 5x7 bitmap font table used by the renderer.
+  by Blood. Primitives are span-based with analytic edge coverage, so
+  rounded rects, circles, rings and text are anti-aliased at any size.
+  HUD/menus are authored in logical units and scaled by `ui_scale`
+  (in `sim.blood`, shared with the tap hitboxes), so a higher-resolution
+  framebuffer renders the same layout crisply instead of shrinking it.
+- `font.blood` - 5x7 bitmap font table; the renderer draws glyphs with
+  exact box-filter coverage for smooth edges.
 - `shell.html` - thin browser shell template (`__WASM_BASE64__` placeholder
-  is replaced by `build.sh`).
+  is replaced by `build.sh`). It sizes the framebuffer near device
+  pixels (DPR up to 2.25, capped at about 1.05M pixels) and lets the
+  browser smooth the final scale.
 - `package.blood` - Blood manifest; declares the FFI export symbols.
 - `game.json` - metadata for the games homepage.
 

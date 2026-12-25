@@ -132,6 +132,7 @@ pub const IN_DOWN: u32 = 8
 pub const IN_C1: u32 = 16
 pub const IN_C2: u32 = 32
 pub const IN_C3: u32 = 64
+pub const IN_ENTER: u32 = 128
 
 pub const PHASE_TITLE: f32 = 0.0
 pub const PHASE_PLAY: f32 = 1.0
@@ -359,6 +360,20 @@ pub fn magnet_accel(dist: f32, radius: f32) -> f32 {
 
 pub fn view_scale(vw: f32, vh: f32) -> f32 {
     minf(vw, vh) / 430.0
+}
+
+// UI design scale: HUD/cards/panels are authored in logical units and
+// multiplied by this factor, so raising the framebuffer resolution makes
+// the UI crisper instead of smaller. Portrait tracks width (a phone at
+// ~1.7x device pixels keeps its physical UI size); landscape grows more
+// slowly so desktop/landscape HUDs stay compact. Shared by the renderer
+// and the tap hitboxes below so visuals and hit areas always match.
+pub fn ui_scale(vw: f32, vh: f32) -> f32 {
+    if vh >= vw {
+        clampf(vw / 400.0, 0.8, 1.7)
+    } else {
+        clampf(vh / 540.0, 0.8, 1.3)
+    }
 }
 
 // ---------- entity helpers ----------
@@ -853,50 +868,63 @@ pub struct Rect {
 }
 
 pub fn card_rect(i: u64, vw: f32, vh: f32) -> Rect {
+    let u = ui_scale(vw, vh)
+    let lw = vw / u
+    let lh = vh / u
     if vh >= vw {
-        let cw = minf(vw - 44.0, 430.0)
-        let ch = minf(168.0, vh * 0.205)
+        let cw = minf(lw - 44.0, 430.0)
+        let ch = minf(168.0, lh * 0.205)
         let gap = 16.0
         let total = ch * 3.0 + gap * 2.0
-        let y0 = vh * 0.5 - total * 0.5 + 44.0
-        Rect { x: vw * 0.5 - cw * 0.5, y: y0 + i.to_f32() * (ch + gap), w: cw, h: ch }
+        let y0 = lh * 0.5 - total * 0.5 + 44.0
+        Rect { x: (lw * 0.5 - cw * 0.5) * u, y: (y0 + i.to_f32() * (ch + gap)) * u, w: cw * u, h: ch * u }
     } else {
-        let cw = minf(252.0, vw * 0.29)
-        let ch = minf(252.0, vh * 0.62)
+        // Wide screens get a proper row of larger cards, capped so they
+        // stay card-sized on very large displays.
+        let cw = minf(300.0, lw * 0.29)
+        let ch = minf(300.0, lh * 0.62)
         let gap = 18.0
         let total = cw * 3.0 + gap * 2.0
-        let x0 = vw * 0.5 - total * 0.5
-        Rect { x: x0 + i.to_f32() * (cw + gap), y: vh * 0.5 - ch * 0.5 + 30.0, w: cw, h: ch }
+        let x0 = lw * 0.5 - total * 0.5
+        Rect { x: (x0 + i.to_f32() * (cw + gap)) * u, y: (lh * 0.5 - ch * 0.5 + 30.0) * u, w: cw * u, h: ch * u }
     }
 }
 
 pub fn win_panel_rect(vw: f32, vh: f32) -> Rect {
+    let u = ui_scale(vw, vh)
+    let lw = vw / u
+    let lh = vh / u
     if vh >= vw {
-        let pw = minf(vw - 40.0, 400.0)
-        let ph = minf(560.0, vh - 72.0)
-        Rect { x: vw * 0.5 - pw * 0.5, y: vh * 0.5 - ph * 0.5, w: pw, h: ph }
+        let pw = minf(lw - 40.0, 400.0)
+        let ph = minf(560.0, lh - 72.0)
+        Rect { x: (lw * 0.5 - pw * 0.5) * u, y: (lh * 0.5 - ph * 0.5) * u, w: pw * u, h: ph * u }
     } else {
-        let pw = minf(vw - 80.0, 620.0)
-        let ph = vh - 32.0
-        Rect { x: vw * 0.5 - pw * 0.5, y: vh * 0.5 - ph * 0.5, w: pw, h: ph }
+        let pw = minf(lw - 80.0, 620.0)
+        let ph = lh - 32.0
+        Rect { x: (lw * 0.5 - pw * 0.5) * u, y: (lh * 0.5 - ph * 0.5) * u, w: pw * u, h: ph * u }
     }
 }
 
 pub fn win_button_rect(i: u64, vw: f32, vh: f32) -> Rect {
+    let u = ui_scale(vw, vh)
+    let lw = vw / u
     let p = win_panel_rect(vw, vh)
+    let py = p.y / u
+    let ph = p.h / u
     if vh >= vw {
         let bw = 264.0
         let bh = 58.0
-        Rect { x: vw * 0.5 - bw * 0.5, y: p.y + p.h - 142.0 + i.to_f32() * 70.0, w: bw, h: bh }
+        Rect { x: (lw * 0.5 - bw * 0.5) * u, y: (py + ph - 142.0 + i.to_f32() * 70.0) * u, w: bw * u, h: bh * u }
     } else {
         let bw = 248.0
         let bh = 56.0
-        Rect { x: vw * 0.5 - bw - 8.0 + i.to_f32() * (bw + 16.0), y: p.y + p.h - 74.0, w: bw, h: bh }
+        Rect { x: (lw * 0.5 - bw - 8.0 + i.to_f32() * (bw + 16.0)) * u, y: (py + ph - 74.0) * u, w: bw * u, h: bh * u }
     }
 }
 
 pub fn mute_center(vw: f32, vh: f32) -> Rect {
-    Rect { x: vw - 34.0, y: 92.0, w: 24.0, h: 24.0 }
+    let u = ui_scale(vw, vh)
+    Rect { x: vw - 34.0 * u, y: 92.0 * u, w: 24.0 * u, h: 24.0 * u }
 }
 
 // ---------- weapons ----------
@@ -1445,7 +1473,8 @@ fn handle_tap(mut st: [f32], tap: u32) {
     let mc = mute_center(st[S_VW], st[S_VH])
     let mdx = tx - mc.x
     let mdy = ty - mc.y
-    if mdx * mdx + mdy * mdy < 30.0 * 30.0 {
+    let mute_r = 30.0 * ui_scale(st[S_VW], st[S_VH])
+    if mdx * mdx + mdy * mdy < mute_r * mute_r {
         st[S_MUTED] = if st[S_MUTED] > 0.5 { 0.0 } else { 1.0 }
         return
     }
@@ -1516,6 +1545,31 @@ fn update(mut st: [f32], input: u32, dt_raw: f32, seed: u32, best_packed: u32, b
     st[S_FLASH] = maxf(0.0, st[S_FLASH] - dt * 1.8)
     st[S_BANNER_T] = maxf(0.0, st[S_BANNER_T] - dt)
     handle_tap(mut st, tap)
+    // Enter starts/restarts from any screen (the shell sends it as a
+    // momentary input bit, so it also reaches Play Again on wide screens
+    // where a center tap would fall between the victory buttons).
+    if (input & IN_ENTER) != 0 {
+        if st[S_PHASE] == PHASE_TITLE {
+            reset_run(mut st)
+        } else if st[S_PHASE] == PHASE_LEVEL {
+            let id = st[S_CHOICE1]
+            apply_upgrade(mut st, id)
+            if st[S_PENDING] > 0.0 {
+                st[S_PENDING] -= 1.0
+                gen_choices(mut st)
+            } else {
+                st[S_PHASE] = PHASE_PLAY
+            }
+        } else if st[S_PHASE] == PHASE_OVER {
+            if st[S_WIN] > 0.5 {
+                if st[S_OVER_T] > 1.4 {
+                    reset_run(mut st)
+                }
+            } else if st[S_OVER_T] > 1.1 {
+                reset_run(mut st)
+            }
+        }
+    }
     // Keyboard card picks.
     if st[S_PHASE] == PHASE_LEVEL {
         let pick: i64 = if (input & IN_C1) != 0 { 0 } else if (input & IN_C2) != 0 { 1 } else if (input & IN_C3) != 0 { 2 } else { -1 }
@@ -1778,4 +1832,38 @@ test "hash rng is deterministic and in range" {
     }
     assert absf(sinf(1.5707963) - 1.0) < 0.002
     assert absf(sqrtf(144.0) - 12.0) < 0.01
+}
+
+test "ui layout fits every screen size" {
+    // Framebuffer sizes the shell can produce (phone, landscape, desktop).
+    let sizes_w: [f32; 5] = [696.0, 1508.0, 1280.0, 1555.0, 800.0]
+    let sizes_h: [f32; 5] = [1508.0, 696.0, 800.0, 875.0, 360.0]
+    let k: u64 = 0
+    while k < 5 {
+        let vw = sizes_w[k]
+        let vh = sizes_h[k]
+        let u = ui_scale(vw, vh)
+        assert u >= 0.8 && u <= 1.7
+        let i: u64 = 0
+        while i < 3 {
+            let r = card_rect(i, vw, vh)
+            assert r.x >= 0.0 && r.y >= 0.0
+            assert r.x + r.w <= vw + 0.5 && r.y + r.h <= vh + 0.5
+            // Generous tap targets at every size.
+            assert r.w >= 180.0 && r.h >= 110.0
+            i += 1
+        }
+        let p = win_panel_rect(vw, vh)
+        assert p.x >= 0.0 && p.y >= 0.0 && p.x + p.w <= vw + 0.5 && p.y + p.h <= vh + 0.5
+        let b: u64 = 0
+        while b < 2 {
+            let r = win_button_rect(b, vw, vh)
+            assert r.x >= p.x - 0.5 && r.x + r.w <= p.x + p.w + 0.5
+            assert r.y >= p.y && r.y + r.h <= p.y + p.h + 0.5
+            b += 1
+        }
+        let mc = mute_center(vw, vh)
+        assert mc.x > vw * 0.5 && mc.x < vw && mc.y > 0.0 && mc.y < vh * 0.5
+        k += 1
+    }
 }
