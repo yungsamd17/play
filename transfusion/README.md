@@ -25,14 +25,19 @@ fastest win persist in `localStorage` (`transfusion_best_time`,
 
 ## Controls
 
-- Touch: drag anywhere for a floating joystick; speed follows drag
-  distance. Tap a card to choose an upgrade. The chip column on the
-  right edge holds mute, fullscreen, and pause (pause shows during a
-  run and on the level-up screen). The pause menu offers Continue and
-  Main Menu.
-- Keyboard: WASD or arrow keys move, 1/2/3 pick an upgrade card, Enter
-  starts/restarts, Esc or P pauses/continues, F toggles fullscreen,
-  M mutes.
+- Touch/mouse: drag anywhere for a floating joystick; speed follows
+  drag distance. Tap or click a card to choose an upgrade; mouse hover
+  moves the menu selection. During a run and on the level-up screen
+  only the pause chip shows (inside the HUD panel); the pause menu
+  shows mute, fullscreen, and pause chips, and the title and
+  game-over/victory screens show mute and fullscreen. The pause menu
+  offers Continue and Main Menu.
+- Keyboard: WASD or arrow keys move (diagonals normalized). On menus,
+  arrows/WASD move the gold selection and Enter or Space confirms:
+  level-up cards (or 1/2/3 directly), pause Continue/Main Menu,
+  victory Play Again/Continue Endless. Enter or Space also starts and
+  restarts. Esc or P pauses/continues, F toggles fullscreen, M mutes,
+  on every screen.
 
 ## Build
 

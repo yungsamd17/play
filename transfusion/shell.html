@@ -31,8 +31,10 @@
        final scale instead of nearest-neighbour pixel blocks. */
     image-rendering: auto;
   }
-  /* One aligned chip column on every screen: mute, fullscreen, pause.
-     Same size, same right edge, even spacing, shell-drawn SVG icons. */
+  /* Shell chips, same size and right edge, visibility per screen:
+     gameplay/level-up show pause only (inside the HUD panel's
+     top-right), pause menu shows mute + fullscreen + pause, title
+     and game-over/victory show mute + fullscreen. */
   #chips {
     position: fixed; z-index: 5; display: flex; flex-direction: column;
   }
@@ -98,6 +100,7 @@ const STATE_FLOATS = 8192;
 const IN_LEFT = 1, IN_RIGHT = 2, IN_UP = 4, IN_DOWN = 8;
 const IN_C1 = 16, IN_C2 = 32, IN_C3 = 64, IN_ENTER = 128;
 const IN_PAUSE = 256, IN_MUTE = 512;
+const IN_NAV_L = 1024, IN_NAV_R = 2048, IN_NAV_U = 4096, IN_NAV_D = 8192;
 const NO_TAP = 4294967295;
 
 let exports_ = null;
@@ -105,6 +108,7 @@ let fbPtr = 0, fbBytes = 0, statePtr = 0;
 let viewW = 0, viewH = 0, imageData = null, srcView = null;
 let keys = new Set();
 let tapQueue = NO_TAP;
+let hoverQueue = NO_TAP;
 let enterQueued = false;
 let chipQueue = 0; // momentary IN_PAUSE / IN_MUTE bits from chips + keys
 const joyPacked = [0, 0]; // reused every frame, no per-frame allocation
@@ -148,12 +152,15 @@ function resize() {
 window.addEventListener("resize", resize);
 window.addEventListener("orientationchange", () => setTimeout(resize, 60));
 
-// ---- chip column: mute, fullscreen, pause ----
-// One column, one size, one right edge on every screen, inside the
-// safe area. The shell reserves a right gutter for the column and
-// passes it (plus the safe-area insets) to Blood every frame, so the
-// Blood UI lays out in the remaining region and never slides under
-// the chips, a camera cutout, or a home indicator.
+// ---- chips: mute, fullscreen, pause ----
+// Visibility per screen, so dialogs stay centered with no reserved
+// gutter: gameplay and level-up show the pause chip only, seated
+// inside the HUD panel's top-right (same spot in the level-up
+// header); the pause menu shows all three as a top-right column;
+// title and game-over/victory show mute + fullscreen. Keyboard
+// M / F / Esc / P work regardless of chip visibility. Chips sit
+// inside the safe area; Blood gets the raw safe-area insets and
+// centers its UI within them.
 const chipsEl = document.getElementById("chips");
 const muteBtn = document.getElementById("mute");
 const fsBtn = document.getElementById("fs");
@@ -161,9 +168,10 @@ const pauseBtn = document.getElementById("pause");
 const safeProbe = document.getElementById("safe-probe");
 const fsSupported = !!(document.documentElement.requestFullscreen &&
   document.fullscreenEnabled !== false);
-// Packed insets in framebuffer pixels for Blood:
-// insetTR = top<<16 | reserved-right, insetBL = bottom<<16 | left.
+// Packed safe-area insets in framebuffer pixels for Blood:
+// insetTR = top<<16 | right, insetBL = bottom<<16 | left.
 let packedInsetTR = 0, packedInsetBL = 0;
+let chipMode = "menu"; // "menu" | "play" | "pause"
 function safeInsetsCss() {
   const cs = getComputedStyle(safeProbe);
   return {
@@ -181,27 +189,34 @@ function positionChips() {
   const scale = u * window.innerWidth / fw; // CSS px per logical unit
   const d = Math.max(40, 40 * scale);
   const gap = Math.max(9, 12 * scale);
-  const margin = Math.max(10, 14 * scale);
-  const clearance = Math.max(6, 8 * scale);
   const safe = safeInsetsCss();
-  // Chips align with the HUD panel top (region top + 10 logical).
-  chipsEl.style.right = (safe.right + margin) + "px";
-  chipsEl.style.top = (safe.top + 10 * scale) + "px";
+  // Right edge aligns with the HUD panel's inner padding. In play
+  // the pause chip centers vertically in the HUD panel (panel top
+  // 10 + half its 104 height, chip 40 logical: top = 42 logical);
+  // menus start the column at the panel-top line (10 logical).
+  chipsEl.style.right = (safe.right + 22 * scale) + "px";
+  chipsEl.style.top = (safe.top + (chipMode === "play" ? 42 : 10) * scale) + "px";
   chipsEl.style.gap = gap + "px";
   for (const btn of [muteBtn, fsBtn, pauseBtn]) {
     btn.style.width = d + "px";
     btn.style.height = d + "px";
     btn.style.borderWidth = Math.max(1.5, 2.2 * scale) + "px";
   }
-  fsBtn.style.display = fsSupported ? "flex" : "none";
-  // Reserve = safe right + margin + chip + clearance, so Blood
-  // content ends a clear gap before the chip column's left edge.
-  const reserveCss = safe.right + margin + d + clearance;
+  muteBtn.style.display = chipMode === "play" ? "none" : "flex";
+  fsBtn.style.display = chipMode !== "play" && fsSupported ? "flex" : "none";
+  pauseBtn.style.display = chipMode === "menu" ? "none" : "flex";
   const pxX = fw / window.innerWidth;
   const pxY = fh / window.innerHeight;
   const cap = (v) => Math.max(0, Math.min(65535, Math.round(v)));
-  packedInsetTR = ((cap(safe.top * pxY) << 16) | cap(reserveCss * pxX)) >>> 0;
+  packedInsetTR = ((cap(safe.top * pxY) << 16) | cap(safe.right * pxX)) >>> 0;
   packedInsetBL = ((cap(safe.bottom * pxY) << 16) | cap(safe.left * pxX)) >>> 0;
+}
+function updateChipMode(phase, paused) {
+  const mode = paused ? "pause" : (phase === 1 || phase === 2) ? "play" : "menu";
+  if (mode !== chipMode) {
+    chipMode = mode;
+    positionChips();
+  }
 }
 function syncFs() {
   const full = !!document.fullscreenElement;
@@ -259,6 +274,11 @@ canvas.addEventListener("pointerdown", (e) => {
   startAudio();
 });
 canvas.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "mouse" && e.buttons === 0) {
+    const hx = Math.round(Math.min(1, Math.max(0, e.clientX / window.innerWidth)) * 1000);
+    const hy = Math.round(Math.min(1, Math.max(0, e.clientY / window.innerHeight)) * 1000);
+    hoverQueue = (2147483648 + ((hx << 16) | hy)) >>> 0;
+  }
   if (joy && e.pointerId === joy.id) {
     const dx = e.clientX - joy.baseX;
     const dy = e.clientY - joy.baseY;
@@ -288,10 +308,19 @@ window.addEventListener("keydown", (e) => {
   if (k === "f" && !e.repeat) toggleFs();
   if ((k === "escape" || k === "p") && !e.repeat) chipQueue |= IN_PAUSE;
   if (k === "m" && !e.repeat) { chipQueue |= IN_MUTE; startAudio(); }
-  if (k === "enter" && !e.repeat) {
+  if ((k === "enter" || k === " ") && !e.repeat) {
     enterQueued = true;
     startAudio();
   }
+  // Menu navigation is momentary per keydown (browser repeat while
+  // held is fine); WASD/arrows also stay in the held set for movement.
+  if (k === "arrowleft" || k === "a") chipQueue |= IN_NAV_L;
+  if (k === "arrowright" || k === "d") chipQueue |= IN_NAV_R;
+  if (k === "arrowup" || k === "w") chipQueue |= IN_NAV_U;
+  if (k === "arrowdown" || k === "s") chipQueue |= IN_NAV_D;
+  if (!e.repeat && k === "1") chipQueue |= IN_C1;
+  if (!e.repeat && k === "2") chipQueue |= IN_C2;
+  if (!e.repeat && k === "3") chipQueue |= IN_C3;
   keys.add(k);
 });
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
@@ -302,9 +331,6 @@ function keyBits() {
   if (keys.has("arrowright") || keys.has("d")) bits |= IN_RIGHT;
   if (keys.has("arrowup") || keys.has("w")) bits |= IN_UP;
   if (keys.has("arrowdown") || keys.has("s")) bits |= IN_DOWN;
-  if (keys.has("1")) bits |= IN_C1;
-  if (keys.has("2")) bits |= IN_C2;
-  if (keys.has("3")) bits |= IN_C3;
   return bits;
 }
 
@@ -428,8 +454,9 @@ async function boot() {
     last = now;
     if (!fbPtr || document.hidden) return;
     const dtMs = Math.round(rawDt);
-    const tap = tapQueue;
+    const tap = tapQueue !== NO_TAP ? tapQueue : hoverQueue;
     tapQueue = NO_TAP;
+    hoverQueue = NO_TAP;
     const [joyVec, joyBase] = packJoy();
     const bestPacked = ((bestKills << 16) | (bestTime & 65535)) >>> 0;
     const bestWinPacked = ((wins << 16) | (bestWinTime & 65535)) >>> 0;
@@ -454,7 +481,7 @@ async function boot() {
     }
     const phaseNow = ret & 3;
     const pausedNow = exports_.game_info(statePtr, STATE_FLOATS, 33) !== 0;
-    pauseBtn.style.display = (phaseNow === 1 || phaseNow === 2) ? "flex" : "none";
+    updateChipMode(phaseNow, pausedNow);
     if (pauseBtn.classList.contains("is-paused") !== pausedNow) {
       pauseBtn.classList.toggle("is-paused", pausedNow);
       pauseBtn.setAttribute("aria-label", pausedNow ? "Continue game" : "Pause game");

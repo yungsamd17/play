@@ -91,13 +91,14 @@ pub const S_BEST_WIN_T: u64 = 79
 pub const S_WINS: u64 = 80
 pub const S_PAUSED: u64 = 81
 // Safe-area insets in logical UI units, supplied by the shell each
-// frame. S_RESERVE_R is wider than the raw right inset: it also
-// reserves the shell chip column (mute / fullscreen / pause) plus
-// clearance, so Blood UI never sits under the chips or a cutout.
+// frame. Layout centers inside the safe area; the shell chips float
+// in menu corners / inside the HUD panel and reserve no gutter.
 pub const S_INSET_T: u64 = 82
-pub const S_RESERVE_R: u64 = 83
+pub const S_INSET_R: u64 = 83
 pub const S_INSET_B: u64 = 84
 pub const S_INSET_L: u64 = 85
+// Keyboard/mouse selection index for cards and menu buttons.
+pub const S_SEL: u64 = 86
 
 // Boss summoning meter: fills from kills (tanks worth much more) plus a
 // little from XP gems collected. No clock trigger, so aggressive play
@@ -144,6 +145,11 @@ pub const IN_C3: u32 = 64
 pub const IN_ENTER: u32 = 128
 pub const IN_PAUSE: u32 = 256
 pub const IN_MUTE: u32 = 512
+// Momentary menu navigation (keydown events, not held movement).
+pub const IN_NAV_L: u32 = 1024
+pub const IN_NAV_R: u32 = 2048
+pub const IN_NAV_U: u32 = 4096
+pub const IN_NAV_D: u32 = 8192
 
 pub const PHASE_TITLE: f32 = 0.0
 pub const PHASE_PLAY: f32 = 1.0
@@ -615,6 +621,7 @@ fn damage_enemy(mut st: [f32], i: u64, dmg: f32, kx: f32, ky: f32) {
             st[b] = 0.0
             st[S_KILLS] += 1.0
             st[S_WIN] = 1.0
+            st[S_SEL] = 0.0
             st[S_PHASE] = PHASE_OVER
             st[S_OVER_T] = 0.0
             st[S_SHAKE] = 14.0
@@ -823,6 +830,7 @@ fn gen_choices(mut st: [f32]) {
     st[S_CHOICE0] = picked[0]
     st[S_CHOICE1] = picked[1]
     st[S_CHOICE2] = picked[2]
+    st[S_SEL] = 1.0
 }
 
 fn apply_upgrade(mut st: [f32], id: f32) {
@@ -872,9 +880,8 @@ fn gain_xp(mut st: [f32], amount: f32) {
 // Card layout shared by tap handling and rendering.
 // Portrait: three stacked cards. Landscape: three columns.
 // All layout happens inside layout_region(): the framebuffer minus
-// the safe-area insets and minus the reserved right gutter where the
-// shell chip column lives, so panels, cards and headings can never
-// slide under the chips, a camera cutout, or a home indicator.
+// the safe-area insets, so dialogs center on screen (within the safe
+// area) and never slide under a camera cutout or home indicator.
 @derive(Copy)
 pub struct Rect {
     x: f32
@@ -892,7 +899,7 @@ pub struct Insets {
 }
 
 pub fn insets_from_state(st: [f32]) -> Insets {
-    Insets { t: st[S_INSET_T], r: st[S_RESERVE_R], b: st[S_INSET_B], l: st[S_INSET_L] }
+    Insets { t: st[S_INSET_T], r: st[S_INSET_R], b: st[S_INSET_B], l: st[S_INSET_L] }
 }
 
 // Content region in logical UI units.
@@ -966,8 +973,8 @@ pub fn win_button_rect(i: u64, vw: f32, vh: f32, ins: Insets) -> Rect {
 }
 
 // Pause overlay layout, shared by tap handling and rendering. The
-// mute / fullscreen / pause chips themselves live in the shell as one
-// aligned column inside the reserved right gutter.
+// mute / fullscreen / pause chips live in the shell, top-right in
+// the pause menu, clear of the centered panel.
 pub fn pause_panel_rect(vw: f32, vh: f32, ins: Insets) -> Rect {
     let u = ui_scale(vw, vh)
     let rg = layout_region(vw, vh, ins)
@@ -1570,8 +1577,89 @@ fn step_play(mut st: [f32], input: u32, dt: f32) {
     }
 }
 
+
+// Menu navigation delta from momentary nav bits: left/up go back,
+// right/down go forward, wrapping in the caller.
+fn nav_delta(input: u32) -> f32 {
+    if (input & IN_NAV_L) != 0 || (input & IN_NAV_U) != 0 { -1.0 }
+    else if (input & IN_NAV_R) != 0 || (input & IN_NAV_D) != 0 { 1.0 }
+    else { 0.0 }
+}
+
+fn wrap_sel(sel: f32, delta: f32, count: f32) -> f32 {
+    let v = sel + delta
+    if v < 0.0 { count - 1.0 } else if v >= count { 0.0 } else { v }
+}
+
+fn pick_card(mut st: [f32], i: u64) {
+    let id = if i == 0 { st[S_CHOICE0] } else if i == 1 { st[S_CHOICE1] } else { st[S_CHOICE2] }
+    apply_upgrade(mut st, id)
+    if st[S_PENDING] > 0.0 {
+        st[S_PENDING] -= 1.0
+        gen_choices(mut st)
+    } else {
+        st[S_PHASE] = PHASE_PLAY
+    }
+}
+
+fn confirm_win(mut st: [f32]) {
+    if st[S_OVER_T] <= 1.4 {
+        return
+    }
+    if st[S_SEL] < 0.5 {
+        reset_run(mut st)
+    } else {
+        // Continue endless: boss stays dead, spawns resume
+        // at full rate, heal half as a reward.
+        st[S_ENDLESS] = 1.0
+        st[S_WIN] = 0.0
+        st[S_PHASE] = PHASE_PLAY
+        st[S_IFRAME] = 2.0
+        st[S_HP] = minf(st[S_MAXHP], st[S_HP] + st[S_MAXHP] * 0.5)
+    }
+}
+
+// Mouse hover (tap packet with the top bit set) only moves the
+// selection; it never activates anything.
+fn handle_hover(mut st: [f32], tx: f32, ty: f32) {
+    if st[S_PAUSED] > 0.5 {
+        let i: u64 = 0
+        while i < 2 {
+            let r = pause_button_rect(i, st[S_VW], st[S_VH], insets_from_state(st))
+            if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
+                st[S_SEL] = i.to_f32()
+            }
+            i += 1
+        }
+    } else if st[S_PHASE] == PHASE_LEVEL {
+        let i: u64 = 0
+        while i < 3 {
+            let r = card_rect(i, st[S_VW], st[S_VH], insets_from_state(st))
+            if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
+                st[S_SEL] = i.to_f32()
+            }
+            i += 1
+        }
+    } else if st[S_PHASE] == PHASE_OVER && st[S_WIN] > 0.5 {
+        let i: u64 = 0
+        while i < 2 {
+            let r = win_button_rect(i, st[S_VW], st[S_VH], insets_from_state(st))
+            if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
+                st[S_SEL] = i.to_f32()
+            }
+            i += 1
+        }
+    }
+}
+
 fn handle_tap(mut st: [f32], tap: u32) {
     if tap == 4294967295 {
+        return
+    }
+    if tap >= 2147483648 {
+        let packed = tap - 2147483648
+        handle_hover(mut st, (packed / 65536).to_f32() / 1000.0 * st[S_VW],
+            (packed % 65536).to_f32() / 1000.0 * st[S_VH])
         return
     }
     let tx = (tap / 65536).to_f32() / 1000.0 * st[S_VW]
@@ -1599,14 +1687,7 @@ fn handle_tap(mut st: [f32], tap: u32) {
         while i < 3 {
             let r = card_rect(i, st[S_VW], st[S_VH], insets_from_state(st))
             if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
-                let id = if i == 0 { st[S_CHOICE0] } else if i == 1 { st[S_CHOICE1] } else { st[S_CHOICE2] }
-                apply_upgrade(mut st, id)
-                if st[S_PENDING] > 0.0 {
-                    st[S_PENDING] -= 1.0
-                    gen_choices(mut st)
-                } else {
-                    st[S_PHASE] = PHASE_PLAY
-                }
+                pick_card(mut st, i)
                 return
             }
             i += 1
@@ -1618,17 +1699,8 @@ fn handle_tap(mut st: [f32], tap: u32) {
                 while i < 2 {
                     let r = win_button_rect(i, st[S_VW], st[S_VH], insets_from_state(st))
                     if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
-                        if i == 0 {
-                            reset_run(mut st)
-                        } else {
-                            // Continue endless: boss stays dead, spawns resume
-                            // at full rate, heal half as a reward.
-                            st[S_ENDLESS] = 1.0
-                            st[S_WIN] = 0.0
-                            st[S_PHASE] = PHASE_PLAY
-                            st[S_IFRAME] = 2.0
-                            st[S_HP] = minf(st[S_MAXHP], st[S_HP] + st[S_MAXHP] * 0.5)
-                        }
+                        st[S_SEL] = i.to_f32()
+                        confirm_win(mut st)
                         return
                     }
                     i += 1
@@ -1659,12 +1731,26 @@ fn update(mut st: [f32], input: u32, dt_raw: f32, seed: u32, best_packed: u32, b
     // Pause freezes the whole sim (timer included) over play or the
     // level-up choice; continuing returns to exactly that screen.
     if (input & IN_PAUSE) != 0 && (st[S_PHASE] == PHASE_PLAY || st[S_PHASE] == PHASE_LEVEL) {
-        st[S_PAUSED] = if st[S_PAUSED] > 0.5 { 0.0 } else { 1.0 }
+        if st[S_PAUSED] > 0.5 {
+            st[S_PAUSED] = 0.0
+            if st[S_PHASE] == PHASE_LEVEL { st[S_SEL] = 1.0 }
+        } else {
+            st[S_PAUSED] = 1.0
+            st[S_SEL] = 0.0
+        }
     }
     if st[S_PAUSED] > 0.5 {
         handle_tap(mut st, tap)
-        if st[S_PAUSED] > 0.5 && (input & IN_ENTER) != 0 {
-            st[S_PAUSED] = 0.0
+        if st[S_PAUSED] > 0.5 {
+            st[S_SEL] = wrap_sel(st[S_SEL], nav_delta(input), 2.0)
+            if (input & IN_ENTER) != 0 {
+                if st[S_SEL] < 0.5 {
+                    st[S_PAUSED] = 0.0
+                    if st[S_PHASE] == PHASE_LEVEL { st[S_SEL] = 1.0 }
+                } else {
+                    to_title(mut st)
+                }
+            }
         }
         return
     }
@@ -1674,43 +1760,33 @@ fn update(mut st: [f32], input: u32, dt_raw: f32, seed: u32, best_packed: u32, b
     st[S_FLASH] = maxf(0.0, st[S_FLASH] - dt * 1.8)
     st[S_BANNER_T] = maxf(0.0, st[S_BANNER_T] - dt)
     handle_tap(mut st, tap)
-    // Enter starts/restarts from any screen (the shell sends it as a
-    // momentary input bit, so it also reaches Play Again on wide screens
-    // where a center tap would fall between the victory buttons).
+    // Keyboard menu navigation: arrows / WASD move the selection on
+    // the level-up cards and the victory buttons.
+    if st[S_PHASE] == PHASE_LEVEL {
+        st[S_SEL] = wrap_sel(st[S_SEL], nav_delta(input), 3.0)
+    } else if st[S_PHASE] == PHASE_OVER && st[S_WIN] > 0.5 {
+        st[S_SEL] = wrap_sel(st[S_SEL], nav_delta(input), 2.0)
+    }
+    // Enter/Space starts, confirms the selection, or restarts (the
+    // shell sends it as a momentary input bit).
     if (input & IN_ENTER) != 0 {
         if st[S_PHASE] == PHASE_TITLE {
             reset_run(mut st)
         } else if st[S_PHASE] == PHASE_LEVEL {
-            let id = st[S_CHOICE1]
-            apply_upgrade(mut st, id)
-            if st[S_PENDING] > 0.0 {
-                st[S_PENDING] -= 1.0
-                gen_choices(mut st)
-            } else {
-                st[S_PHASE] = PHASE_PLAY
-            }
+            pick_card(mut st, clampf(st[S_SEL], 0.0, 2.0).to_u64())
         } else if st[S_PHASE] == PHASE_OVER {
             if st[S_WIN] > 0.5 {
-                if st[S_OVER_T] > 1.4 {
-                    reset_run(mut st)
-                }
+                confirm_win(mut st)
             } else if st[S_OVER_T] > 1.1 {
                 reset_run(mut st)
             }
         }
     }
-    // Keyboard card picks.
+    // Number-key card picks.
     if st[S_PHASE] == PHASE_LEVEL {
         let pick: i64 = if (input & IN_C1) != 0 { 0 } else if (input & IN_C2) != 0 { 1 } else if (input & IN_C3) != 0 { 2 } else { -1 }
         if pick >= 0 {
-            let id = if pick == 0 { st[S_CHOICE0] } else if pick == 1 { st[S_CHOICE1] } else { st[S_CHOICE2] }
-            apply_upgrade(mut st, id)
-            if st[S_PENDING] > 0.0 {
-                st[S_PENDING] -= 1.0
-                gen_choices(mut st)
-            } else {
-                st[S_PHASE] = PHASE_PLAY
-            }
+            pick_card(mut st, pick.to_u64())
         }
     }
     if st[S_PHASE] == PHASE_PLAY {
@@ -1763,11 +1839,11 @@ fn update(mut st: [f32], input: u32, dt_raw: f32, seed: u32, best_packed: u32, b
 pub fn game_frame(mut fb: [u8], mut st: [f32], w: u32, h: u32, input: u32, dt_ms: u32, seed: u32, best_packed: u32, best_win_packed: u32, tap: u32, joy_vec: u32, joy_base: u32, inset_tr: u32, inset_bl: u32) -> u32 {
     st[S_VW] = w.to_f32()
     st[S_VH] = h.to_f32()
-    // Packed safe-area insets in framebuffer pixels (top<<16|reserve
+    // Packed safe-area insets in framebuffer pixels (top<<16|right
     // right, bottom<<16|left), stored in logical UI units.
     let iu = ui_scale(w.to_f32(), h.to_f32())
     st[S_INSET_T] = (inset_tr / 65536).to_f32() / iu
-    st[S_RESERVE_R] = (inset_tr % 65536).to_f32() / iu
+    st[S_INSET_R] = (inset_tr % 65536).to_f32() / iu
     st[S_INSET_B] = (inset_bl / 65536).to_f32() / iu
     st[S_INSET_L] = (inset_bl % 65536).to_f32() / iu
     if joy_vec >= 2147483648 {
@@ -1986,23 +2062,32 @@ test "ui layout fits every screen size" {
         let vh = sizes_h[k]
         let u = ui_scale(vw, vh)
         assert u >= 0.8 && u <= 1.7
-        // Portrait cutout + chip gutter, landscape side notch + gutter.
+        // Portrait cutout, landscape side notch. Safe insets only:
+        // dialogs center in the region, chips reserve no gutter.
         let ins = if vh >= vw {
-            Insets { t: 28.0, r: 70.0, b: 20.0, l: 0.0 }
+            Insets { t: 28.0, r: 0.0, b: 20.0, l: 0.0 }
         } else {
-            Insets { t: 0.0, r: 80.0, b: 12.0, l: 36.0 }
+            Insets { t: 0.0, r: 0.0, b: 12.0, l: 36.0 }
         }
+        let rg = layout_region(vw, vh, ins)
+        let region_cx = (rg.x + rg.w * 0.5) * u
         let i: u64 = 0
         while i < 3 {
             let r = card_rect(i, vw, vh, ins)
-            // Inside the content region: clear of insets and gutter.
+            // Inside the content region: clear of the safe insets.
             assert r.x >= ins.l * u - 0.5 && r.y >= ins.t * u - 0.5
             assert r.x + r.w <= vw - ins.r * u + 0.5 && r.y + r.h <= vh - ins.b * u + 0.5
             // Generous tap targets at every size.
             assert r.w >= 180.0 && r.h >= 110.0
             i += 1
         }
+        // Dialogs are centered in the safe region, not shifted left.
+        if vh >= vw {
+            let c0 = card_rect(0, vw, vh, ins)
+            assert absf(c0.x + c0.w * 0.5 - region_cx) < 1.0
+        }
         let p = win_panel_rect(vw, vh, ins)
+        assert absf(p.x + p.w * 0.5 - region_cx) < 1.0
         assert p.x >= ins.l * u - 0.5 && p.x + p.w <= vw - ins.r * u + 0.5
         assert p.x >= 0.0 && p.y >= 0.0 && p.x + p.w <= vw + 0.5 && p.y + p.h <= vh + 0.5
         let b: u64 = 0
@@ -2013,6 +2098,7 @@ test "ui layout fits every screen size" {
             b += 1
         }
         let pp = pause_panel_rect(vw, vh, ins)
+        assert absf(pp.x + pp.w * 0.5 - region_cx) < 1.0
         assert pp.x >= ins.l * u - 0.5 && pp.y >= ins.t * u - 0.5
         assert pp.x + pp.w <= vw - ins.r * u + 0.5 && pp.y + pp.h <= vh - ins.b * u + 0.5
         let pb: u64 = 0

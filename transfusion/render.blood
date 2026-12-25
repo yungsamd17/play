@@ -650,8 +650,7 @@ fn ui_u(w: i64, h: i64) -> f32 {
 }
 
 // Content region in logical units: framebuffer minus safe-area
-// insets minus the reserved right gutter holding the shell chips.
-// Every panel, card and heading is laid out inside this rect.
+// insets. Every panel, card and heading centers inside this rect.
 fn content_region(st: [f32], w: i64, h: i64) -> Rect {
     layout_region(w.to_f32(), h.to_f32(), insets_from_state(st))
 }
@@ -1322,6 +1321,11 @@ fn draw_secondary_button(mut fb: [u8], w: i64, h: i64, cx: f32, cy: f32, bw: f32
     ui_text(mut fb, w, h, label, cx, cy - scale * 3.5, scale, 0xF5EBDD, 1)
 }
 
+// Gold keyboard/mouse selection ring around a button rect (logical).
+fn draw_sel_ring(mut fb: [u8], w: i64, h: i64, x: f32, y: f32, rw: f32, rh: f32, rad: f32) {
+    ui_frame(mut fb, w, h, x - 5.0, y - 5.0, rw + 10.0, rh + 10.0, rad + 5.0, 3.5, 0xFFC53D, 255)
+}
+
 fn draw_pause(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let u = ui_u(w, h)
     let vw = w.to_f32() / u
@@ -1353,6 +1357,8 @@ fn draw_pause(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let b1 = pause_button_rect(1, w.to_f32(), h.to_f32(), insets_from_state(st))
     draw_big_button(mut fb, w, h, cx, (b0.y + b0.h * 0.5) / u, b0.w / u, b0.h / u, "CONTINUE", 2.3, 0.5, false)
     draw_secondary_button(mut fb, w, h, cx, (b1.y + b1.h * 0.5) / u, b1.w / u, b1.h / u, "MAIN MENU", 2.1)
+    let selb = if st[S_SEL] < 0.5 { b0 } else { b1 }
+    draw_sel_ring(mut fb, w, h, selb.x / u, selb.y / u, selb.w / u, selb.h / u, selb.h / u * 0.5)
 }
 
 fn draw_weapon_slots(mut fb: [u8], w: i64, h: i64, st: [f32]) {
@@ -1390,8 +1396,8 @@ fn draw_hud(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let vh = h.to_f32() / u
     let portrait = vh >= vw
     // Framed top panel: two aligned rows, enemies never hurt readability.
-    // The panel lives inside the content region, so its right border
-    // ends before the chip gutter and its top clears any cutout.
+    // Full safe-area width; the shell pause chip sits inside the
+    // panel's top-right (portrait), so row 1 content ends before it.
     // Landscape/desktop keep a compact panel so the rest of the top
     // edge stays playfield.
     let rg = content_region(st, w, h)
@@ -1401,6 +1407,10 @@ fn draw_hud(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     ui_panel(mut fb, w, h, px, py, panel_w, 104.0, 18.0, 0x5A2348, 0x180818, 255)
     let lx = px + 12.0
     let rx = px + panel_w - 12.0
+    // Row 1 ends before the pause chip inside the panel's right edge
+    // (portrait panel reaches the chip; landscape panel is compact
+    // and the chip floats in the top-right corner, clear of it).
+    let rx1 = if portrait { minf(rx, rg.x + rg.w - 78.0) } else { rx }
     // Row 1: level pill, XP track, kills.
     let lv_w = if portrait { 82.0 } else { 104.0 }
     ui_panel(mut fb, w, h, lx, py + 12.0, lv_w, 32.0, 16.0, 0xFFC53D, 0x2A1503, 255)
@@ -1410,7 +1420,7 @@ fn draw_hud(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     ui_number(mut fb, w, h, st[S_LEVEL].to_u64(), lv_x + text_width("LV", 1.7) + 7.0, py + 16.5, 2.4, 0xF5EBDD, 0)
     let kills_w = if portrait { 104.0 } else { 176.0 }
     let xp_x = lx + lv_w + 10.0
-    let xp_w = minf(if portrait { 220.0 } else { 480.0 }, rx - kills_w - 10.0 - xp_x)
+    let xp_w = minf(if portrait { 220.0 } else { 480.0 }, rx1 - kills_w - 10.0 - xp_x)
     let xp_frac = clampf(st[S_XP] / maxf(1.0, st[S_XPNEXT]), 0.0, 1.0)
     ui_bar(mut fb, w, h, xp_x, py + 12.0, xp_w, 32.0, xp_frac, 0xD99A16, 0xFFC53D)
     draw_diamond(mut fb, w, h, xp_x + 16.0, py + 28.0, 7.0, 0xFFE9A8, 255)
@@ -1419,15 +1429,15 @@ fn draw_hud(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     ui_number(mut fb, w, h, pct, xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0, py + 21.0, 1.9, 0xFFFFFF, 0)
     ui_text(mut fb, w, h, "%", xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0 + number_width(pct, 1.9), py + 21.0, 1.9, 0xFFFFFF, 0)
     // Kills: clot icon + grouped count + label, right aligned as one block.
-    let kx = rx - kills_w
+    let kx = rx1 - kills_w
     ui_circle(mut fb, w, h, kx + 13.0, py + 26.0, 11.0, 0xD9A0B4, 255)
     ui_circle(mut fb, w, h, kx + 8.0, py + 19.0, 6.0, 0xD9A0B4, 255)
     ui_circle(mut fb, w, h, kx + 18.0, py + 19.0, 6.0, 0xD9A0B4, 255)
     ui_circle(mut fb, w, h, kx + 13.0, py + 28.0, 5.0, 0x8E3A56, 255)
     ui_circle(mut fb, w, h, kx + 9.0, py + 23.0, 1.9, 0x2A0E1E, 255)
     ui_circle(mut fb, w, h, kx + 17.0, py + 23.0, 1.9, 0x2A0E1E, 255)
-    ui_grouped(mut fb, w, h, st[S_KILLS].to_u64(), rx, py + 14.0, 2.4, 0xFFC53D, 2)
-    ui_text(mut fb, w, h, "KILLS", rx, py + 35.0, 1.25, 0xB9A3B5, 2)
+    ui_grouped(mut fb, w, h, st[S_KILLS].to_u64(), rx1, py + 14.0, 2.4, 0xFFC53D, 2)
+    ui_text(mut fb, w, h, "KILLS", rx1, py + 35.0, 1.25, 0xB9A3B5, 2)
     // Row 2: HP container and timer pill, both inside the panel.
     let hp_w = if portrait { minf(190.0, panel_w - 116.0) } else { minf(460.0, rx - 170.0 - lx) }
     let hp_frac = clampf(st[S_HP] / maxf(1.0, st[S_MAXHP]), 0.0, 1.0)
@@ -1738,14 +1748,16 @@ fn draw_levelup(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         ui_rrect(mut fb, w, h, r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0, 17.0, 0x22102A, 255)
         ui_rrect(mut fb, w, h, r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h * 0.36, 17.0, 0xFFFFFF, 9)
         ui_frame(mut fb, w, h, r.x, r.y, r.w, r.h, 20.0, 3.0, color, 255)
+        if st[S_SEL] == i.to_f32() {
+            draw_sel_ring(mut fb, w, h, r.x, r.y, r.w, r.h, 20.0)
+        }
         // Keyboard hint badge, top-right corner.
         ui_circle(mut fb, w, h, r.x + r.w - 22.0, r.y + 22.0, 13.0, 0x14060F, 255)
         ui_ring(mut fb, w, h, r.x + r.w - 22.0, r.y + 22.0, 13.0, 2.0, color, 255)
         ui_number(mut fb, w, h, i + 1, r.x + r.w - 22.0, r.y + 16.5, 1.7, 0xF5EBDD, 1)
         if portrait {
-            // Content scales with card width too: the reserved chip
-            // gutter makes portrait cards narrower than the old
-            // full-width cards, and text must stay inside them.
+            // Content scales with card width so text stays inside
+            // the card at every portrait size.
             let k = minf(clampf(r.h / 168.0, 0.72, 1.0), clampf(r.w / 366.0, 0.72, 1.0))
             draw_icon(mut fb, w, h, id, r.x + 64.0 * k, r.y + r.h * 0.44, 35.0 * k, st[S_PTIME])
             let tx = r.x + 122.0 * k
@@ -1842,7 +1854,7 @@ fn draw_title_controls(mut fb: [u8], w: i64, h: i64, st: [f32], cx: f32, y: f32,
     ui_circle(mut fb, w, h, kx - 4.0, ky - 5.0, 6.0, 0xFF7A8A, 255)
     ui_circle(mut fb, w, h, kx - 6.0, ky - 7.0, 2.6, 0xFFE3E8, 255)
     let tx = x0 + 98.0
-    ui_text(mut fb, w, h, "DRAG TO MOVE", tx, y + panel_h * 0.5 - 24.0, 2.0, 0xF5EBDD, 0)
+    ui_text(mut fb, w, h, "DRAG / WASD TO MOVE", tx, y + panel_h * 0.5 - 24.0, 1.85, 0xF5EBDD, 0)
     ui_text(mut fb, w, h, "WEAPONS FIRE THEMSELVES", tx, y + panel_h * 0.5 + 6.0, 1.5, 0xB9A3B5, 0)
 }
 
@@ -1855,8 +1867,8 @@ fn draw_title(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let rg = content_region(st, w, h)
     let rcx = rg.x + rg.w * 0.5
     if portrait {
-        // Balanced column inside the content region: hero, title,
-        // stats, controls, button, credit. Chips own the gutter.
+        // Balanced centered column: hero, title, stats, controls,
+        // button, credit. Menu chips float in the top-right corner.
         draw_title_hero(mut fb, w, h, st, rcx, rg.y + rg.h * 0.225, 54.0, 108.0)
         let title_scale = minf(clampf(rg.w / 80.0, 3.6, 4.9), (rg.w - 16.0) / 66.0)
         let title_y = rg.y + rg.h * 0.365
@@ -1868,7 +1880,8 @@ fn draw_title(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         draw_diamond(mut fb, w, h, rcx, div_y + 1.0, 7.0, 0xFF5A6E, 255)
         draw_title_stats(mut fb, w, h, st, rcx, rg.y + rg.h * 0.535, rg.w - 56.0, 78.0)
         draw_title_controls(mut fb, w, h, st, rcx, rg.y + rg.h * 0.655, rg.w - 56.0, 84.0)
-        draw_big_button(mut fb, w, h, rcx, rg.y + rg.h * 0.815, minf(276.0, rg.w - 56.0), 68.0, "TAP TO START", 2.5, pulse, false)
+        draw_big_button(mut fb, w, h, rcx, rg.y + rg.h * 0.815, minf(276.0, rg.w - 56.0), 68.0, "START", 2.5, pulse, false)
+        draw_sel_ring(mut fb, w, h, rcx - minf(276.0, rg.w - 56.0) * 0.5, rg.y + rg.h * 0.815 - 34.0, minf(276.0, rg.w - 56.0), 68.0, 34.0)
         ui_text(mut fb, w, h, "WRITTEN IN BLOOD", rcx, rg.y + rg.h * 0.905, 1.45, 0x8E5A7E, 1)
     } else {
         // Two columns inside the region: hero + title left,
@@ -1882,7 +1895,8 @@ fn draw_title(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         let col_w = minf(400.0, rg.w * 0.44)
         draw_title_stats(mut fb, w, h, st, right_cx, rg.y + rg.h * 0.10, col_w, 72.0)
         draw_title_controls(mut fb, w, h, st, right_cx, rg.y + rg.h * 0.36, col_w, 80.0)
-        draw_big_button(mut fb, w, h, right_cx, rg.y + rg.h * 0.72, 276.0, 64.0, "TAP TO START", 2.5, pulse, false)
+        draw_big_button(mut fb, w, h, right_cx, rg.y + rg.h * 0.72, 276.0, 64.0, "START", 2.5, pulse, false)
+        draw_sel_ring(mut fb, w, h, right_cx - 138.0, rg.y + rg.h * 0.72 - 32.0, 276.0, 64.0, 32.0)
         ui_text(mut fb, w, h, "WRITTEN IN BLOOD", right_cx, rg.y + rg.h * 0.90, 1.4, 0x8E5A7E, 1)
     }
 }
@@ -1944,7 +1958,8 @@ fn draw_gameover(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         ui_time(mut fb, w, h, st[S_BEST_T], gx + block_w + gap + block_w * 0.5, gy2 + block_h - 34.0 * k, 2.3 * k, 0xFFC53D, 1)
     }
     let pulse = 0.5 + 0.5 * sinf(st[S_PTIME] * 3.4)
-    draw_big_button(mut fb, w, h, rcx, py + ph - 52.0 * k, 264.0, 62.0, "TAP TO RETRY", 2.4, pulse, st[S_OVER_T] <= 1.1)
+    draw_big_button(mut fb, w, h, rcx, py + ph - 52.0 * k, 264.0, 62.0, "RETRY", 2.4, pulse, st[S_OVER_T] <= 1.1)
+    draw_sel_ring(mut fb, w, h, rcx - 132.0, py + ph - 52.0 * k - 31.0, 264.0, 62.0, 31.0)
 }
 
 fn draw_victory(mut fb: [u8], w: i64, h: i64, st: [f32]) {
@@ -1999,6 +2014,8 @@ fn draw_victory(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     if dim {
         ui_rrect(mut fb, w, h, b1.x, b1.y, b1.w, b1.h, b1.h * 0.5, 0x0A0208, 150)
     }
+    let selb = if st[S_SEL] < 0.5 { b0 } else { b1 }
+    draw_sel_ring(mut fb, w, h, selb.x, selb.y, selb.w, selb.h, selb.h * 0.5)
 }
 
 fn draw_vignette(mut fb: [u8], w: i64, h: i64, st: [f32]) {
