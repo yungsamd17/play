@@ -45,9 +45,29 @@ REDIRECT = f"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>games · yungsamd17</title>
 <link rel="canonical" href="{LISTING_URL}">
 <meta http-equiv="refresh" content="0; url={LISTING_URL}">
+<style>
+:root {{ color-scheme: dark; }}
+body {{
+  margin: 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  background: #0e0e10;
+  color: #e8e8ec;
+  font: 15px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  text-align: center;
+}}
+p {{ margin: 0; padding: 24px; }}
+a {{ color: #ff8a80; }}
+@media (prefers-color-scheme: light) {{
+  :root {{ color-scheme: light; }}
+  body {{ background: #e8e8ec; color: #1a1a1a; }}
+}}
+</style>
 </head>
 <body>
 <p>Games moved to <a href="{LISTING_URL}">yungsamd17.github.io/games</a>.</p>
