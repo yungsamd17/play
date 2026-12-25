@@ -48,7 +48,7 @@ REDIRECT = f"""<!DOCTYPE html>
 <meta name="color-scheme" content="dark light">
 <title>games \u00b7 yungsamd17</title>
 <link rel="canonical" href="{LISTING_URL}">
-<noscript><meta http-equiv="refresh" content="5; url={LISTING_URL}"></noscript>
+<noscript><meta http-equiv="refresh" content="3; url={LISTING_URL}"></noscript>
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/_astro/inter-latin-wght-normal.Dx4kXJAl.woff2">
 <style>
 @font-face {{
@@ -162,7 +162,7 @@ p a:hover, p a:active {{ border-color: var(--item); }}
 <main>
 <h1>Games</h1>
 <p>Games live at <a href="{LISTING_URL}">yungsamd17.github.io/games</a>.</p>
-<p id="status" aria-live="polite">Redirecting in <span id="count">5</span> seconds&hellip;</p>
+<p id="status" aria-live="polite">Redirecting in <span id="count">3</span> seconds&hellip;</p>
 <div class="buttons">
 <a class="button button-primary" href="{LISTING_URL}">Go to games</a>
 <button class="button button-secondary" id="cancel" type="button">Cancel redirect</button>
@@ -170,7 +170,7 @@ p a:hover, p a:active {{ border-color: var(--item); }}
 </main>
 <script>
 (function () {{
-  var remaining = 5;
+  var remaining = 3;
   var count = document.getElementById("count");
   var status = document.getElementById("status");
   var cancel = document.getElementById("cancel");
