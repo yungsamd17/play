@@ -20,15 +20,26 @@ new game shows up there automatically once it is pushed here.
      "description": "One or two sentences shown on the listing page.",
      "accent": "#ff3355",
      "accent2": "#ffb300",
+     "icon": {
+       "viewBox": "0 0 24 24",
+       "shapes": [
+         { "kind": "circle", "cx": 12, "cy": 12, "r": 8, "fill": "accent" }
+       ]
+     },
      "tags": ["Arcade", "JavaScript"]
    }
    ```
 
-   Optional fields: `iconBg` (icon tile background colour) and `icon`
-   (structured SVG data: a `viewBox` plus `path`/`circle` shapes with
-   `fill` set to `accent`, `accent2`, `bg`, or a `#rrggbb` colour; never
-   raw markup). Tags display in Title Case, so write them that way,
-   keeping intentional casing like `WebAssembly`.
+   The `icon` is required: every game must have a page icon (favicon).
+   It is structured SVG data: a `viewBox` plus `path`/`circle` shapes
+   with `fill` set to `accent`, `accent2`, `bg`, or a `#rrggbb` colour;
+   never raw markup. The builder generates `dist/<slug>/favicon.svg`
+   from it and injects `<link rel="icon">` into the built page, and
+   fails the build if a game has no `icon`. Shipping your own
+   `dist/favicon.svg` or icon link overrides the generated one.
+   Optional field: `iconBg` (icon tile and favicon background colour).
+   Tags display in Title Case, so write them that way, keeping
+   intentional casing like `WebAssembly`.
 
 3. Add `my-game/build.sh` that builds the game into
    `my-game/dist/index.html` as a single self-contained file. Any stack

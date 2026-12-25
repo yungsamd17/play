@@ -23,6 +23,8 @@ and deploys the assembled site to GitHub Pages:
 - `dist/index.html` - redirect to the listing page at
   [yungsamd17.github.io/games](https://yungsamd17.github.io/games/)
 - `dist/<slug>/index.html` - one built game per folder
+- `dist/<slug>/favicon.svg` - the game's page icon, generated from its
+  `game.json` icon unless the game ships its own
 
 The listing page is part of the
 [yungsamd17.github.io](https://github.com/yungsamd17/yungsamd17.github.io)
@@ -34,12 +36,15 @@ new game pushed here appears on `/games/` without a website rebuild.
 
 1. Create a folder for the game, for example `my-game/`.
 2. Add `my-game/game.json` with `slug`, `title`, `description`, `accent`,
-   `accent2`, and `tags`, plus optional `iconBg` and `icon`. The manifest
+   `accent2`, `icon`, and `tags`, plus optional `iconBg`. The manifest
    entry is generated from this. Tags display in Title Case (for example
    `Arena Survivor`); write them that way, keeping intentional casing like
-   `WebAssembly`. The `icon` is structured SVG data (a `viewBox` plus
-   `path`/`circle` shapes with `fill` set to `accent`, `accent2`, `bg`, or a
-   `#rrggbb` colour), never raw markup.
+   `WebAssembly`. The `icon` is required (every game must have a favicon)
+   and is structured SVG data (a `viewBox` plus `path`/`circle` shapes
+   with `fill` set to `accent`, `accent2`, `bg`, or a `#rrggbb` colour),
+   never raw markup. The builder generates the game's `favicon.svg` from
+   it and links it in the built page; a game without an `icon` fails the
+   build. A custom `dist/favicon.svg` overrides the generated one.
 3. Add `my-game/build.sh` that builds the game into
    `my-game/dist/index.html` as a single self-contained file.
 

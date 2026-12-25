@@ -649,6 +649,13 @@ fn ui_u(w: i64, h: i64) -> f32 {
     ui_scale(w.to_f32(), h.to_f32())
 }
 
+// Content region in logical units: framebuffer minus safe-area
+// insets minus the reserved right gutter holding the shell chips.
+// Every panel, card and heading is laid out inside this rect.
+fn content_region(st: [f32], w: i64, h: i64) -> Rect {
+    layout_region(w.to_f32(), h.to_f32(), insets_from_state(st))
+}
+
 fn ui_text(mut fb: [u8], w: i64, h: i64, text: str, x: f32, y: f32, scale: f32, color: u32, align: i64) {
     let u = ui_u(w, h)
     draw_text(mut fb, w, h, text, x * u, y * u, scale * u, color, align)
@@ -1321,13 +1328,14 @@ fn draw_pause(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let vh = h.to_f32() / u
     // Dim the frozen game behind the panel.
     ui_rrect(mut fb, w, h, -4.0, -4.0, vw + 8.0, vh + 8.0, 0.0, 0x0A0208, 168)
-    let pf = pause_panel_rect(w.to_f32(), h.to_f32())
+    let pf = pause_panel_rect(w.to_f32(), h.to_f32(), insets_from_state(st))
     let px = pf.x / u
     let py = pf.y / u
     let pw = pf.w / u
     let ph = pf.h / u
     ui_panel(mut fb, w, h, px, py, pw, ph, 22.0, 0x8E5A7E, 0x1E0B1C, 255)
-    let cx = vw * 0.5
+    let rg = content_region(st, w, h)
+    let cx = rg.x + rg.w * 0.5
     // Pause bars mark, cute and chunky like the rest of the UI.
     ui_rrect(mut fb, w, h, cx - 17.0, py + 26.0, 12.0, 34.0, 5.0, 0xFFC53D, 255)
     ui_rrect(mut fb, w, h, cx + 5.0, py + 26.0, 12.0, 34.0, 5.0, 0xFFC53D, 255)
@@ -1341,8 +1349,8 @@ fn draw_pause(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     ui_text(mut fb, w, h, "LV", cx + 70.0, stats_y + 2.0, 1.5, 0xFFC53D, 0)
     ui_number(mut fb, w, h, st[S_LEVEL].to_u64(), cx + 70.0 + text_width("LV", 1.5) + 5.0, stats_y, 1.9, 0xF5EBDD, 0)
     ui_text(mut fb, w, h, "LEVEL", cx + 82.0, stats_y + 18.0, 1.1, 0xB9A3B5, 1)
-    let b0 = pause_button_rect(0, w.to_f32(), h.to_f32())
-    let b1 = pause_button_rect(1, w.to_f32(), h.to_f32())
+    let b0 = pause_button_rect(0, w.to_f32(), h.to_f32(), insets_from_state(st))
+    let b1 = pause_button_rect(1, w.to_f32(), h.to_f32(), insets_from_state(st))
     draw_big_button(mut fb, w, h, cx, (b0.y + b0.h * 0.5) / u, b0.w / u, b0.h / u, "CONTINUE", 2.3, 0.5, false)
     draw_secondary_button(mut fb, w, h, cx, (b1.y + b1.h * 0.5) / u, b1.w / u, b1.h / u, "MAIN MENU", 2.1)
 }
@@ -1350,14 +1358,15 @@ fn draw_pause(mut fb: [u8], w: i64, h: i64, st: [f32]) {
 fn draw_weapon_slots(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     // Compact owned-weapons tray under the top panel, top-left where the
     // thumb rarely rests. Icons + level pips + level badge, dimmed if locked.
-    ui_panel(mut fb, w, h, 10.0, 122.0, 172.0, 64.0, 16.0, 0x5A2348, 0x180818, 205)
+    let rg = content_region(st, w, h)
+    ui_panel(mut fb, w, h, rg.x + 10.0, rg.y + 122.0, 172.0, 64.0, 16.0, 0x5A2348, 0x180818, 205)
     let i: u64 = 0
     while i < 3 {
         let id = i.to_f32()
         let level = if i == 0 { st[S_BOLT_LVL] } else if i == 1 { st[S_ORBIT_LVL] } else { st[S_NOVA_LVL] }
         let max_level: u64 = if i == 0 { 8 } else { 5 }
-        let sx = 18.0 + i.to_f32() * 54.0
-        let sy = 131.0
+        let sx = rg.x + 18.0 + i.to_f32() * 54.0
+        let sy = rg.y + 131.0
         let color = upgrade_color(id)
         let owned = level > 0.5
         ui_rrect(mut fb, w, h, sx + 2.0, sy + 2.0, 42.0, 42.0, 10.0, 0x22102A, 255)
@@ -1381,66 +1390,70 @@ fn draw_hud(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let vh = h.to_f32() / u
     let portrait = vh >= vw
     // Framed top panel: two aligned rows, enemies never hurt readability.
-    // Portrait spans the width; landscape/desktop keep a compact panel so
-    // the rest of the top edge stays playfield (mute chip sits outside).
-    let panel_w = if portrait { vw - 20.0 } else { minf(vw - 20.0, 680.0) }
-    ui_panel(mut fb, w, h, 10.0, 10.0, panel_w, 104.0, 18.0, 0x5A2348, 0x180818, 255)
-    let lx = 22.0
-    let rx = 10.0 + panel_w - 12.0
+    // The panel lives inside the content region, so its right border
+    // ends before the chip gutter and its top clears any cutout.
+    // Landscape/desktop keep a compact panel so the rest of the top
+    // edge stays playfield.
+    let rg = content_region(st, w, h)
+    let panel_w = if portrait { rg.w - 20.0 } else { minf(rg.w - 20.0, 680.0) }
+    let px = rg.x + 10.0
+    let py = rg.y + 10.0
+    ui_panel(mut fb, w, h, px, py, panel_w, 104.0, 18.0, 0x5A2348, 0x180818, 255)
+    let lx = px + 12.0
+    let rx = px + panel_w - 12.0
     // Row 1: level pill, XP track, kills.
     let lv_w = if portrait { 82.0 } else { 104.0 }
-    ui_panel(mut fb, w, h, lx, 22.0, lv_w, 32.0, 16.0, 0xFFC53D, 0x2A1503, 255)
+    ui_panel(mut fb, w, h, lx, py + 12.0, lv_w, 32.0, 16.0, 0xFFC53D, 0x2A1503, 255)
     let lv_group = text_width("LV", 1.7) + 7.0 + number_width(st[S_LEVEL].to_u64(), 2.4)
     let lv_x = lx + lv_w * 0.5 - lv_group * 0.5
-    ui_text(mut fb, w, h, "LV", lv_x, 30.0, 1.7, 0xFFC53D, 0)
-    ui_number(mut fb, w, h, st[S_LEVEL].to_u64(), lv_x + text_width("LV", 1.7) + 7.0, 26.5, 2.4, 0xF5EBDD, 0)
+    ui_text(mut fb, w, h, "LV", lv_x, py + 20.0, 1.7, 0xFFC53D, 0)
+    ui_number(mut fb, w, h, st[S_LEVEL].to_u64(), lv_x + text_width("LV", 1.7) + 7.0, py + 16.5, 2.4, 0xF5EBDD, 0)
     let kills_w = if portrait { 104.0 } else { 176.0 }
     let xp_x = lx + lv_w + 10.0
     let xp_w = minf(if portrait { 220.0 } else { 480.0 }, rx - kills_w - 10.0 - xp_x)
     let xp_frac = clampf(st[S_XP] / maxf(1.0, st[S_XPNEXT]), 0.0, 1.0)
-    ui_bar(mut fb, w, h, xp_x, 22.0, xp_w, 32.0, xp_frac, 0xD99A16, 0xFFC53D)
-    draw_diamond(mut fb, w, h, xp_x + 16.0, 38.0, 7.0, 0xFFE9A8, 255)
+    ui_bar(mut fb, w, h, xp_x, py + 12.0, xp_w, 32.0, xp_frac, 0xD99A16, 0xFFC53D)
+    draw_diamond(mut fb, w, h, xp_x + 16.0, py + 28.0, 7.0, 0xFFE9A8, 255)
     let pct = (xp_frac * 100.0 + 0.5).to_u64()
     let pct_w = number_width(pct, 1.9) + text_width("%", 1.9)
-    ui_number(mut fb, w, h, pct, xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0, 31.0, 1.9, 0xFFFFFF, 0)
-    ui_text(mut fb, w, h, "%", xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0 + number_width(pct, 1.9), 31.0, 1.9, 0xFFFFFF, 0)
+    ui_number(mut fb, w, h, pct, xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0, py + 21.0, 1.9, 0xFFFFFF, 0)
+    ui_text(mut fb, w, h, "%", xp_x + xp_w * 0.5 - pct_w * 0.5 + 6.0 + number_width(pct, 1.9), py + 21.0, 1.9, 0xFFFFFF, 0)
     // Kills: clot icon + grouped count + label, right aligned as one block.
     let kx = rx - kills_w
-    ui_circle(mut fb, w, h, kx + 13.0, 36.0, 11.0, 0xD9A0B4, 255)
-    ui_circle(mut fb, w, h, kx + 8.0, 29.0, 6.0, 0xD9A0B4, 255)
-    ui_circle(mut fb, w, h, kx + 18.0, 29.0, 6.0, 0xD9A0B4, 255)
-    ui_circle(mut fb, w, h, kx + 13.0, 38.0, 5.0, 0x8E3A56, 255)
-    ui_circle(mut fb, w, h, kx + 9.0, 33.0, 1.9, 0x2A0E1E, 255)
-    ui_circle(mut fb, w, h, kx + 17.0, 33.0, 1.9, 0x2A0E1E, 255)
-    ui_grouped(mut fb, w, h, st[S_KILLS].to_u64(), rx, 24.0, 2.4, 0xFFC53D, 2)
-    ui_text(mut fb, w, h, "KILLS", rx, 45.0, 1.25, 0xB9A3B5, 2)
-    // Row 2: HP container and timer pill. The shell chip column
-    // (mute / fullscreen / pause) overlays the right edge.
-    let hp_w = if portrait { 190.0 } else { 460.0 }
+    ui_circle(mut fb, w, h, kx + 13.0, py + 26.0, 11.0, 0xD9A0B4, 255)
+    ui_circle(mut fb, w, h, kx + 8.0, py + 19.0, 6.0, 0xD9A0B4, 255)
+    ui_circle(mut fb, w, h, kx + 18.0, py + 19.0, 6.0, 0xD9A0B4, 255)
+    ui_circle(mut fb, w, h, kx + 13.0, py + 28.0, 5.0, 0x8E3A56, 255)
+    ui_circle(mut fb, w, h, kx + 9.0, py + 23.0, 1.9, 0x2A0E1E, 255)
+    ui_circle(mut fb, w, h, kx + 17.0, py + 23.0, 1.9, 0x2A0E1E, 255)
+    ui_grouped(mut fb, w, h, st[S_KILLS].to_u64(), rx, py + 14.0, 2.4, 0xFFC53D, 2)
+    ui_text(mut fb, w, h, "KILLS", rx, py + 35.0, 1.25, 0xB9A3B5, 2)
+    // Row 2: HP container and timer pill, both inside the panel.
+    let hp_w = if portrait { minf(190.0, panel_w - 116.0) } else { minf(460.0, rx - 170.0 - lx) }
     let hp_frac = clampf(st[S_HP] / maxf(1.0, st[S_MAXHP]), 0.0, 1.0)
     let low = hp_frac < 0.28
     let hp_border: u32 = if low && sinf(st[S_PTIME] * 6.0) > 0.0 { 0xFF3B57 } else { 0x5A2348 }
-    ui_panel(mut fb, w, h, lx, 62.0, hp_w, 40.0, 14.0, hp_border, 0x14060F, 255)
-    ui_heart(mut fb, w, h, lx + 19.0, 82.0, 10.5, 0xFF3B57, 255)
-    ui_heart(mut fb, w, h, lx + 15.5, 78.5, 5.5, 0xFFD9DE, 220)
+    ui_panel(mut fb, w, h, lx, py + 52.0, hp_w, 40.0, 14.0, hp_border, 0x14060F, 255)
+    ui_heart(mut fb, w, h, lx + 19.0, py + 72.0, 10.5, 0xFF3B57, 255)
+    ui_heart(mut fb, w, h, lx + 15.5, py + 68.5, 5.5, 0xFFD9DE, 220)
     let bar_x = lx + 38.0
     let bar_w = hp_w - 50.0
     let hp_color: u32 = if low { 0xFF2222 } else { 0xE01E37 }
-    ui_bar(mut fb, w, h, bar_x, 71.0, bar_w, 22.0, hp_frac, hp_color, 0xFF7A8A)
+    ui_bar(mut fb, w, h, bar_x, py + 61.0, bar_w, 22.0, hp_frac, hp_color, 0xFF7A8A)
     let hp_now = maxf(0.0, st[S_HP]).to_u64()
     let hp_max = st[S_MAXHP].to_u64()
     let hp_text_w = number_width(hp_now, 1.9) + text_width("/", 1.9) + number_width(hp_max, 1.9)
     let hp_tx = bar_x + bar_w * 0.5 - hp_text_w * 0.5
-    ui_number(mut fb, w, h, hp_now, hp_tx + 1.0, 76.0, 1.9, 0x0A0208, 0)
-    ui_number(mut fb, w, h, hp_now, hp_tx, 75.0, 1.9, 0xFFFFFF, 0)
-    ui_text(mut fb, w, h, "/", hp_tx + number_width(hp_now, 1.9), 75.0, 1.9, 0xFFD9DE, 0)
-    ui_number(mut fb, w, h, hp_max, hp_tx + number_width(hp_now, 1.9) + text_width("/", 1.9), 75.0, 1.9, 0xFFD9DE, 0)
+    ui_number(mut fb, w, h, hp_now, hp_tx + 1.0, py + 66.0, 1.9, 0x0A0208, 0)
+    ui_number(mut fb, w, h, hp_now, hp_tx, py + 65.0, 1.9, 0xFFFFFF, 0)
+    ui_text(mut fb, w, h, "/", hp_tx + number_width(hp_now, 1.9), py + 65.0, 1.9, 0xFFD9DE, 0)
+    ui_number(mut fb, w, h, hp_max, hp_tx + number_width(hp_now, 1.9) + text_width("/", 1.9), py + 65.0, 1.9, 0xFFD9DE, 0)
     let timer_w = if portrait { 84.0 } else { 160.0 }
     let timer_x = if portrait { lx + hp_w + 8.0 } else { rx - timer_w }
-    ui_panel(mut fb, w, h, timer_x, 62.0, timer_w, 40.0, 14.0, 0x5A2348, 0x14060F, 255)
-    ui_text(mut fb, w, h, "TIME", timer_x + timer_w * 0.5, 66.0, 1.15, 0xB9A3B5, 1)
+    ui_panel(mut fb, w, h, timer_x, py + 52.0, timer_w, 40.0, 14.0, 0x5A2348, 0x14060F, 255)
+    ui_text(mut fb, w, h, "TIME", timer_x + timer_w * 0.5, py + 56.0, 1.15, 0xB9A3B5, 1)
     let t_scale = if time_width(st[S_TIME], 2.2) > timer_w - 14.0 { 1.8 } else { 2.2 }
-    ui_time(mut fb, w, h, st[S_TIME], timer_x + timer_w * 0.5, 79.0, t_scale, 0xF5EBDD, 1)
+    ui_time(mut fb, w, h, st[S_TIME], timer_x + timer_w * 0.5, py + 69.0, t_scale, 0xF5EBDD, 1)
     draw_weapon_slots(mut fb, w, h, st)
     draw_boss_ui(mut fb, w, h, st)
 }
@@ -1450,15 +1463,17 @@ fn draw_boss_ui(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let vw = w.to_f32() / u
     let vh = h.to_f32() / u
     let portrait = vh >= vw
+    let rg = content_region(st, w, h)
+    let rcx = rg.x + rg.w * 0.5
     // Boss arrival name banner.
     if st[S_BANNER_KIND] > 1.5 && st[S_BANNER_T] > 0.0 {
         let alpha = clampf(st[S_BANNER_T] / 0.7, 0.0, 1.0)
-        let bw = minf(vw - 44.0, 400.0)
-        let bx = vw * 0.5 - bw * 0.5
-        let by = maxf(vh * 0.24, if portrait { 268.0 } else { 192.0 })
+        let bw = minf(rg.w - 44.0, 400.0)
+        let bx = rcx - bw * 0.5
+        let by = maxf(rg.y + rg.h * 0.24, rg.y + if portrait { 268.0 } else { 192.0 })
         ui_panel(mut fb, w, h, bx, by, bw, 92.0, 18.0, 0xE63950, 0x1E0B1C, (238.0 * alpha).to_u64())
-        ui_text_shadow(mut fb, w, h, "MOTHER CELL", vw * 0.5, by + 14.0, 3.6, 0xFF4459, 1)
-        ui_text(mut fb, w, h, "IT WANTS ITS BLOOD BACK", vw * 0.5, by + 56.0, 1.65, 0xFFC53D, 1)
+        ui_text_shadow(mut fb, w, h, "MOTHER CELL", rcx, by + 14.0, 3.6, 0xFF4459, 1)
+        ui_text(mut fb, w, h, "IT WANTS ITS BLOOD BACK", rcx, by + 56.0, 1.65, 0xFFC53D, 1)
     }
     // Boss HP bar in the HUD system.
     let boss = boss_index(st)
@@ -1466,9 +1481,9 @@ fn draw_boss_ui(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         let b = e_idx(boss.to_u64())
         let frac = clampf(st[b + 5] / maxf(1.0, st[b + 6]), 0.0, 1.0)
         let enrage = frac < 0.3
-        let bx = if portrait { 10.0 } else { 192.0 }
-        let by = if portrait { 196.0 } else { 122.0 }
-        let bw = minf(vw - bx - 10.0, 720.0)
+        let bx = rg.x + if portrait { 10.0 } else { 192.0 }
+        let by = rg.y + if portrait { 196.0 } else { 122.0 }
+        let bw = minf(rg.x + rg.w - 10.0 - bx, 720.0)
         ui_panel(mut fb, w, h, bx, by, bw, 56.0, 16.0, if enrage { 0xFF3B57 } else { 0x8E5A7E }, 0x180818, 248)
         ui_text(mut fb, w, h, "MOTHER CELL", bx + 16.0, by + 9.0, 1.9, if enrage { 0xFF8FA3 } else { 0xF5EBDD }, 0)
         let hp_now = maxf(0.0, st[b + 5]).to_u64()
@@ -1693,18 +1708,20 @@ fn draw_levelup(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let vh = h.to_f32() / u
     let portrait = vh >= vw
     fill_rect(mut fb, w, h, 0, 0, w, h, 0x0A0208, 202)
-    let card0f = card_rect(0, w.to_f32(), h.to_f32())
+    let rg = content_region(st, w, h)
+    let rcx = rg.x + rg.w * 0.5
+    let card0f = card_rect(0, w.to_f32(), h.to_f32(), insets_from_state(st))
     let card0 = Rect { x: card0f.x / u, y: card0f.y / u, w: card0f.w / u, h: card0f.h / u }
     // Header block sits in the space above the first card (hitboxes fixed).
     let title_scale = if portrait { 4.4 } else { 3.4 }
-    let title_y = maxf(16.0, card0.y - if portrait { 122.0 } else { 88.0 })
-    ui_text_shadow(mut fb, w, h, "LEVEL UP", vw * 0.5, title_y, title_scale, 0xFFC53D, 1)
+    let title_y = maxf(rg.y + 16.0, card0.y - if portrait { 122.0 } else { 88.0 })
+    ui_text_shadow(mut fb, w, h, "LEVEL UP", rcx, title_y, title_scale, 0xFFC53D, 1)
     let sub_w = 252.0
     let sub_y = title_y + title_scale * 7.0 + 14.0
-    ui_panel(mut fb, w, h, vw * 0.5 - sub_w * 0.5, sub_y, sub_w, 34.0, 17.0, 0x5A2348, 0x180818, 255)
+    ui_panel(mut fb, w, h, rcx - sub_w * 0.5, sub_y, sub_w, 34.0, 17.0, 0x5A2348, 0x180818, 255)
     let sub_group = text_width("LEVEL", 1.7) + 7.0 + number_width(st[S_LEVEL].to_u64(), 2.1)
         + 18.0 + text_width("CHOOSE ONE", 1.7)
-    let sx = vw * 0.5 - sub_group * 0.5
+    let sx = rcx - sub_group * 0.5
     ui_text(mut fb, w, h, "LEVEL", sx, sub_y + 11.0, 1.7, 0xB9A3B5, 0)
     ui_number(mut fb, w, h, st[S_LEVEL].to_u64(), sx + text_width("LEVEL", 1.7) + 7.0, sub_y + 9.5, 2.1, 0xFFC53D, 0)
     draw_diamond(mut fb, w, h, sx + text_width("LEVEL", 1.7) + 7.0 + number_width(st[S_LEVEL].to_u64(), 2.1) + 9.0, sub_y + 17.0, 5.0, 0xFF5A6E, 255)
@@ -1712,7 +1729,7 @@ fn draw_levelup(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let i: u64 = 0
     while i < 3 {
         let id = if i == 0 { st[S_CHOICE0] } else if i == 1 { st[S_CHOICE1] } else { st[S_CHOICE2] }
-        let rf = card_rect(i, w.to_f32(), h.to_f32())
+        let rf = card_rect(i, w.to_f32(), h.to_f32(), insets_from_state(st))
         let r = Rect { x: rf.x / u, y: rf.y / u, w: rf.w / u, h: rf.h / u }
         let color = upgrade_color(id)
         let lvl = upgrade_level(st, id)
@@ -1726,17 +1743,20 @@ fn draw_levelup(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         ui_ring(mut fb, w, h, r.x + r.w - 22.0, r.y + 22.0, 13.0, 2.0, color, 255)
         ui_number(mut fb, w, h, i + 1, r.x + r.w - 22.0, r.y + 16.5, 1.7, 0xF5EBDD, 1)
         if portrait {
-            let k = clampf(r.h / 168.0, 0.72, 1.0)
-            draw_icon(mut fb, w, h, id, r.x + 64.0, r.y + r.h * 0.44, 35.0 * k, st[S_PTIME])
-            let tx = r.x + 122.0
+            // Content scales with card width too: the reserved chip
+            // gutter makes portrait cards narrower than the old
+            // full-width cards, and text must stay inside them.
+            let k = minf(clampf(r.h / 168.0, 0.72, 1.0), clampf(r.w / 366.0, 0.72, 1.0))
+            draw_icon(mut fb, w, h, id, r.x + 64.0 * k, r.y + r.h * 0.44, 35.0 * k, st[S_PTIME])
+            let tx = r.x + 122.0 * k
             ui_text(mut fb, w, h, upgrade_name(id), tx, r.y + 24.0 * k, 2.55 * k, 0xF5EBDD, 0)
             ui_text(mut fb, w, h, upgrade_desc1(st, id), tx, r.y + 58.0 * k, 1.95 * k, color, 0)
             ui_text(mut fb, w, h, upgrade_desc2(st, id), tx, r.y + 86.0 * k, 1.6 * k, 0xB9A3B5, 0)
             ui_rect_f(mut fb, w, h, tx, r.y + 116.0 * k, r.x + r.w - 22.0 - tx, 2.0, 0x48163C, 255)
-            draw_badge(mut fb, w, h, st, id, tx, r.y + r.h - 42.0, 1.8, color)
+            draw_badge(mut fb, w, h, st, id, tx, r.y + r.h - 42.0, 1.8 * k, color)
             if lvl >= 0.0 {
                 let max_level: u64 = if id == UP_BOLT { 8 } else { 5 }
-                draw_pips(mut fb, w, h, r.x + r.w - 24.0 - (max_level - 1).to_f32() * 5.5, r.y + r.h - 28.0, lvl.to_u64(), max_level, color, 11.0, 3.6, true)
+                draw_pips(mut fb, w, h, r.x + r.w - 24.0 * k - (max_level - 1).to_f32() * 5.5 * k, r.y + r.h - 28.0, lvl.to_u64(), max_level, color, 11.0 * k, 3.6 * k, true)
             }
         } else {
             let k = clampf(r.h / 300.0, 0.72, 1.05)
@@ -1832,34 +1852,38 @@ fn draw_title(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let vh = h.to_f32() / u
     let portrait = vh >= vw
     let pulse = 0.5 + 0.5 * sinf(st[S_PTIME] * 3.4)
+    let rg = content_region(st, w, h)
+    let rcx = rg.x + rg.w * 0.5
     if portrait {
-        // Balanced column: hero, title, stats, controls, button, credit.
-        draw_title_hero(mut fb, w, h, st, vw * 0.5, vh * 0.225, 54.0, 108.0)
-        let title_scale = clampf(vw / 80.0, 3.6, 4.9)
-        let title_y = vh * 0.365
-        ui_text_shadow(mut fb, w, h, "TRANSFUSION", vw * 0.5, title_y, title_scale, 0xFF4459, 1)
-        ui_text(mut fb, w, h, "SURVIVE THE SWARM", vw * 0.5, title_y + title_scale * 8.2, 2.0, 0xFFC53D, 1)
+        // Balanced column inside the content region: hero, title,
+        // stats, controls, button, credit. Chips own the gutter.
+        draw_title_hero(mut fb, w, h, st, rcx, rg.y + rg.h * 0.225, 54.0, 108.0)
+        let title_scale = minf(clampf(rg.w / 80.0, 3.6, 4.9), (rg.w - 16.0) / 66.0)
+        let title_y = rg.y + rg.h * 0.365
+        ui_text_shadow(mut fb, w, h, "TRANSFUSION", rcx, title_y, title_scale, 0xFF4459, 1)
+        ui_text(mut fb, w, h, "SURVIVE THE SWARM", rcx, title_y + title_scale * 8.2, 2.0, 0xFFC53D, 1)
         let div_y = title_y + title_scale * 8.2 + 34.0
-        ui_rect_f(mut fb, w, h, vw * 0.5 - 92.0, div_y, 72.0, 2.0, 0x5A2348, 255)
-        ui_rect_f(mut fb, w, h, vw * 0.5 + 20.0, div_y, 72.0, 2.0, 0x5A2348, 255)
-        draw_diamond(mut fb, w, h, vw * 0.5, div_y + 1.0, 7.0, 0xFF5A6E, 255)
-        draw_title_stats(mut fb, w, h, st, vw * 0.5, vh * 0.535, vw - 56.0, 78.0)
-        draw_title_controls(mut fb, w, h, st, vw * 0.5, vh * 0.655, vw - 56.0, 84.0)
-        draw_big_button(mut fb, w, h, vw * 0.5, vh * 0.815, 276.0, 68.0, "TAP TO START", 2.5, pulse, false)
-        ui_text(mut fb, w, h, "WRITTEN IN BLOOD", vw * 0.5, vh * 0.905, 1.45, 0x8E5A7E, 1)
+        ui_rect_f(mut fb, w, h, rcx - 92.0, div_y, 72.0, 2.0, 0x5A2348, 255)
+        ui_rect_f(mut fb, w, h, rcx + 20.0, div_y, 72.0, 2.0, 0x5A2348, 255)
+        draw_diamond(mut fb, w, h, rcx, div_y + 1.0, 7.0, 0xFF5A6E, 255)
+        draw_title_stats(mut fb, w, h, st, rcx, rg.y + rg.h * 0.535, rg.w - 56.0, 78.0)
+        draw_title_controls(mut fb, w, h, st, rcx, rg.y + rg.h * 0.655, rg.w - 56.0, 84.0)
+        draw_big_button(mut fb, w, h, rcx, rg.y + rg.h * 0.815, minf(276.0, rg.w - 56.0), 68.0, "TAP TO START", 2.5, pulse, false)
+        ui_text(mut fb, w, h, "WRITTEN IN BLOOD", rcx, rg.y + rg.h * 0.905, 1.45, 0x8E5A7E, 1)
     } else {
-        // Two columns: hero + title left, stats + controls + button right.
-        let left_cx = vw * 0.26
-        draw_title_hero(mut fb, w, h, st, left_cx, vh * 0.34, 46.0, 118.0)
-        let title_scale = clampf(vw / 190.0, 3.4, 4.4)
-        ui_text_shadow(mut fb, w, h, "TRANSFUSION", left_cx, vh * 0.63, title_scale, 0xFF4459, 1)
-        ui_text(mut fb, w, h, "SURVIVE THE SWARM", left_cx, vh * 0.63 + title_scale * 8.2, 1.8, 0xFFC53D, 1)
-        let right_cx = vw * 0.71
-        let col_w = minf(400.0, vw * 0.44)
-        draw_title_stats(mut fb, w, h, st, right_cx, vh * 0.10, col_w, 72.0)
-        draw_title_controls(mut fb, w, h, st, right_cx, vh * 0.36, col_w, 80.0)
-        draw_big_button(mut fb, w, h, right_cx, vh * 0.72, 276.0, 64.0, "TAP TO START", 2.5, pulse, false)
-        ui_text(mut fb, w, h, "WRITTEN IN BLOOD", right_cx, vh * 0.90, 1.4, 0x8E5A7E, 1)
+        // Two columns inside the region: hero + title left,
+        // stats + controls + button right.
+        let left_cx = rg.x + rg.w * 0.26
+        draw_title_hero(mut fb, w, h, st, left_cx, rg.y + rg.h * 0.34, 46.0, 118.0)
+        let title_scale = clampf(rg.w / 190.0, 3.4, 4.4)
+        ui_text_shadow(mut fb, w, h, "TRANSFUSION", left_cx, rg.y + rg.h * 0.63, title_scale, 0xFF4459, 1)
+        ui_text(mut fb, w, h, "SURVIVE THE SWARM", left_cx, rg.y + rg.h * 0.63 + title_scale * 8.2, 1.8, 0xFFC53D, 1)
+        let right_cx = rg.x + rg.w * 0.71
+        let col_w = minf(400.0, rg.w * 0.44)
+        draw_title_stats(mut fb, w, h, st, right_cx, rg.y + rg.h * 0.10, col_w, 72.0)
+        draw_title_controls(mut fb, w, h, st, right_cx, rg.y + rg.h * 0.36, col_w, 80.0)
+        draw_big_button(mut fb, w, h, right_cx, rg.y + rg.h * 0.72, 276.0, 64.0, "TAP TO START", 2.5, pulse, false)
+        ui_text(mut fb, w, h, "WRITTEN IN BLOOD", right_cx, rg.y + rg.h * 0.90, 1.4, 0x8E5A7E, 1)
     }
 }
 
@@ -1870,28 +1894,30 @@ fn draw_gameover(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let portrait = vh >= vw
     let fade = clampf(st[S_OVER_T] / 0.9, 0.0, 1.0)
     fill_rect(mut fb, w, h, 0, 0, w, h, 0x0A0208, (168.0 * fade).to_u64())
-    let pw = if portrait { minf(vw - 40.0, 400.0) } else { minf(vw - 80.0, 560.0) }
-    let ph = if portrait { minf(504.0, vh - 88.0) } else { vh - 36.0 }
-    let px = vw * 0.5 - pw * 0.5
-    let py = vh * 0.5 - ph * 0.5
+    let rg = content_region(st, w, h)
+    let rcx = rg.x + rg.w * 0.5
+    let pw = if portrait { minf(rg.w - 40.0, 400.0) } else { minf(rg.w - 80.0, 560.0) }
+    let ph = if portrait { minf(504.0, rg.h - 88.0) } else { rg.h - 36.0 }
+    let px = rcx - pw * 0.5
+    let py = rg.y + rg.h * 0.5 - ph * 0.5
     let k = clampf(ph / 504.0, 0.68, 1.0)
     ui_shadow(mut fb, w, h, px, py, pw, ph, 22.0, 8.0, 160)
     ui_panel(mut fb, w, h, px, py, pw, ph, 22.0, 0xE63950, 0x1E0B1C, 255)
-    draw_player_shape(mut fb, w, h, vw * 0.5 * u, (py + 54.0 * k) * u, 27.0 * k * u, -1.5707963, 0.1, st[S_PTIME], fade)
-    ui_text_shadow(mut fb, w, h, "FLATLINED", vw * 0.5, py + 96.0 * k, 3.9 * k, 0xFF4459, 1)
+    draw_player_shape(mut fb, w, h, rcx * u, (py + 54.0 * k) * u, 27.0 * k * u, -1.5707963, 0.1, st[S_PTIME], fade)
+    ui_text_shadow(mut fb, w, h, "FLATLINED", rcx, py + 96.0 * k, 3.9 * k, 0xFF4459, 1)
     // New-best badge (best values already include this run once the shell
     // has saved it, so matching the best time means this run set it).
     let is_best = st[S_TIME] > 10.0 && st[S_TIME] >= st[S_BEST_T] - 1.0
     if is_best {
         let bw = text_width("NEW BEST", 1.8) + 44.0
-        ui_rrect(mut fb, w, h, vw * 0.5 - bw * 0.5, py + 140.0 * k, bw, 30.0, 15.0, 0xFFC53D, 255)
-        draw_diamond(mut fb, w, h, vw * 0.5 - bw * 0.5 + 17.0, py + 140.0 * k + 15.0, 6.0, 0x2A1503, 255)
-        ui_text(mut fb, w, h, "NEW BEST", vw * 0.5 + 8.0, py + 140.0 * k + 8.5, 1.8, 0x2A1503, 1)
+        ui_rrect(mut fb, w, h, rcx - bw * 0.5, py + 140.0 * k, bw, 30.0, 15.0, 0xFFC53D, 255)
+        draw_diamond(mut fb, w, h, rcx - bw * 0.5 + 17.0, py + 140.0 * k + 15.0, 6.0, 0x2A1503, 255)
+        ui_text(mut fb, w, h, "NEW BEST", rcx + 8.0, py + 140.0 * k + 8.5, 1.8, 0x2A1503, 1)
     } else {
         let div_y = py + 152.0 * k
-        ui_rect_f(mut fb, w, h, vw * 0.5 - 92.0, div_y, 72.0, 2.0, 0x5A2348, 255)
-        ui_rect_f(mut fb, w, h, vw * 0.5 + 20.0, div_y, 72.0, 2.0, 0x5A2348, 255)
-        draw_diamond(mut fb, w, h, vw * 0.5, div_y + 1.0, 7.0, 0xFF5A6E, 255)
+        ui_rect_f(mut fb, w, h, rcx - 92.0, div_y, 72.0, 2.0, 0x5A2348, 255)
+        ui_rect_f(mut fb, w, h, rcx + 20.0, div_y, 72.0, 2.0, 0x5A2348, 255)
+        draw_diamond(mut fb, w, h, rcx, div_y + 1.0, 7.0, 0xFF5A6E, 255)
     }
     // Stats grid, 2x2 aligned blocks.
     let gx = px + 24.0
@@ -1918,22 +1944,23 @@ fn draw_gameover(mut fb: [u8], w: i64, h: i64, st: [f32]) {
         ui_time(mut fb, w, h, st[S_BEST_T], gx + block_w + gap + block_w * 0.5, gy2 + block_h - 34.0 * k, 2.3 * k, 0xFFC53D, 1)
     }
     let pulse = 0.5 + 0.5 * sinf(st[S_PTIME] * 3.4)
-    draw_big_button(mut fb, w, h, vw * 0.5, py + ph - 52.0 * k, 264.0, 62.0, "TAP TO RETRY", 2.4, pulse, st[S_OVER_T] <= 1.1)
+    draw_big_button(mut fb, w, h, rcx, py + ph - 52.0 * k, 264.0, 62.0, "TAP TO RETRY", 2.4, pulse, st[S_OVER_T] <= 1.1)
 }
 
 fn draw_victory(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     let u = ui_u(w, h)
-    let vw = w.to_f32() / u
+    let rg = content_region(st, w, h)
+    let rcx = rg.x + rg.w * 0.5
     let fade = clampf(st[S_OVER_T] / 0.9, 0.0, 1.0)
     fill_rect(mut fb, w, h, 0, 0, w, h, 0x0A0208, (150.0 * fade).to_u64())
-    let pf = win_panel_rect(w.to_f32(), h.to_f32())
+    let pf = win_panel_rect(w.to_f32(), h.to_f32(), insets_from_state(st))
     let p = Rect { x: pf.x / u, y: pf.y / u, w: pf.w / u, h: pf.h / u }
     let k = clampf(p.h / 560.0, 0.6, 1.0)
     ui_shadow(mut fb, w, h, p.x, p.y, p.w, p.h, 22.0, 8.0, 160)
     ui_panel(mut fb, w, h, p.x, p.y, p.w, p.h, 22.0, 0xFFC53D, 0x1E0B1C, 255)
-    draw_player_shape(mut fb, w, h, vw * 0.5 * u, (p.y + 58.0 * k) * u, 30.0 * k * u, -1.5707963, 0.3, st[S_PTIME], fade)
-    ui_text_shadow(mut fb, w, h, "YOU WIN", vw * 0.5, p.y + 102.0 * k, 4.6 * k, 0xFFC53D, 1)
-    ui_text(mut fb, w, h, "FULLY TRANSFUSED", vw * 0.5, p.y + 102.0 * k + 42.0 * k, 1.9, 0xFF8FA3, 1)
+    draw_player_shape(mut fb, w, h, rcx * u, (p.y + 58.0 * k) * u, 30.0 * k * u, -1.5707963, 0.3, st[S_PTIME], fade)
+    ui_text_shadow(mut fb, w, h, "YOU WIN", rcx, p.y + 102.0 * k, 4.6 * k, 0xFFC53D, 1)
+    ui_text(mut fb, w, h, "FULLY TRANSFUSED", rcx, p.y + 102.0 * k + 42.0 * k, 1.9, 0xFF8FA3, 1)
     let gx = p.x + 24.0
     let gw = p.w - 48.0
     let gap = 14.0
@@ -1959,10 +1986,10 @@ fn draw_victory(mut fb: [u8], w: i64, h: i64, st: [f32]) {
     }
     let pulse = 0.5 + 0.5 * sinf(st[S_PTIME] * 3.4)
     let dim = st[S_OVER_T] <= 1.4
-    let b0f = win_button_rect(0, w.to_f32(), h.to_f32())
+    let b0f = win_button_rect(0, w.to_f32(), h.to_f32(), insets_from_state(st))
     let b0 = Rect { x: b0f.x / u, y: b0f.y / u, w: b0f.w / u, h: b0f.h / u }
     draw_big_button(mut fb, w, h, b0.x + b0.w * 0.5, b0.y + b0.h * 0.5, b0.w, b0.h, "PLAY AGAIN", 2.4, pulse, dim)
-    let b1f = win_button_rect(1, w.to_f32(), h.to_f32())
+    let b1f = win_button_rect(1, w.to_f32(), h.to_f32(), insets_from_state(st))
     let b1 = Rect { x: b1f.x / u, y: b1f.y / u, w: b1f.w / u, h: b1f.h / u }
     // Secondary button: dark plum with gold border, same hitbox.
     ui_shadow(mut fb, w, h, b1.x, b1.y, b1.w, b1.h, b1.h * 0.5, 6.0, 140)

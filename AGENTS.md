@@ -13,9 +13,9 @@
 ## Adding a game
 
 - Create `<slug>/` with `game.json` and `build.sh`. Any language or stack works, as long as `build.sh` produces a single self-contained `<slug>/dist/index.html`.
-- `game.json` fields: `slug`, `title`, `description`, `accent`, `accent2`, and `tags`, plus optional `iconBg` and `icon`. The manifest entry in `games.json` is generated from this, adding `playUrl` and `sourceUrl`; never edit the generated manifest by hand.
+- `game.json` fields: `slug`, `title`, `description`, `accent`, `accent2`, `icon`, and `tags`, plus optional `iconBg`. The `icon` is required: every game must have a page icon (favicon). The manifest entry in `games.json` is generated from this, adding `playUrl` and `sourceUrl`; never edit the generated manifest by hand.
 - Tags display in Title Case, for example `Arena Survivor`. Write them that way, keeping intentional casing like `WebAssembly`; the builder normalizes all-lowercase words.
-- The `icon` is structured SVG data (a `viewBox` plus `path`/`circle` shapes with `fill` set to `accent`, `accent2`, `bg`, or a `#rrggbb` colour), never raw markup. The listing page renders only those allowlisted shapes.
+- The `icon` is structured SVG data (a `viewBox` plus `path`/`circle` shapes with `fill` set to `accent`, `accent2`, `bg`, or a `#rrggbb` colour), never raw markup. The listing page renders only those allowlisted shapes. The builder generates `dist/<slug>/favicon.svg` from the icon and injects `<link rel="icon">` into the built page, and fails the build if a game has no `icon`. A game may ship its own `dist/favicon.svg` or its own icon link instead; the generated favicon is only the default.
 - Push to `main` and the game is playable at `yungsamd17.github.io/play/<slug>/` and listed on `/games/` automatically, with no website rebuild.
 
 ## Work locally

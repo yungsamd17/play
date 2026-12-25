@@ -14,18 +14,24 @@ so new games appear there without a website rebuild.
 
 A game folder must provide:
     game.json   {"slug", "title", "description", "accent", "accent2",
-                 "iconBg"?, "icon"?, "tags"}
+                 "iconBg"?, "icon", "tags"}
     build.sh    produces dist/index.html inside the game folder
 
-The optional "icon" is structured SVG data, never markup:
+Every game must have a page icon (favicon). The required "icon" in
+game.json is structured SVG data, never markup:
     {"viewBox": "0 0 24 24",
      "shapes": [{"kind": "path", "d": "...", "fill": "accent"},
                 {"kind": "circle", "cx": 9.7, "cy": 14.6, "r": 1.05,
                  "fill": "bg"}]}
 "fill" is one of "accent", "accent2", "bg", or a #rrggbb colour. The
-listing page renders only path/circle shapes from this data.
+listing page renders only path/circle shapes from this data, and the
+builder generates dist/<slug>/favicon.svg from the same data and
+injects <link rel="icon"> into the built page, unless the game ships
+its own dist/favicon.svg or its own icon link. A game without an
+"icon" fails the build instead of shipping without a favicon.
 """
 
+import html
 import json
 import re
 import shutil
@@ -195,6 +201,91 @@ p a:hover, p a:active {{ border-color: var(--item); }}
 """
 
 
+PATH_DATA = re.compile(r"^[A-Za-z0-9\s.,+\-eE]+$")
+VIEWBOX = re.compile(r"^-?[0-9.]+\s+-?[0-9.]+\s+[0-9.]+\s+[0-9.]+$")
+
+
+def validate_icon(game, meta_path):
+    """Every game must declare an icon; it becomes the favicon."""
+    icon = game.get("icon")
+    slug = game["slug"]
+    if not isinstance(icon, dict) or not icon.get("shapes"):
+        sys.exit(
+            f"{slug}: game.json must define an \"icon\" (structured SVG "
+            f"data) in {meta_path}; every game needs a favicon, which "
+            "the builder generates from the icon"
+        )
+    if not VIEWBOX.match(str(icon.get("viewBox", ""))):
+        sys.exit(f"{slug}: icon.viewBox must be four numbers in {meta_path}")
+    for shape in icon["shapes"]:
+        fill = shape.get("fill", "")
+        if fill not in ("accent", "accent2", "bg") and not HEX.match(str(fill)):
+            sys.exit(f"{slug}: icon shape fill must be accent, accent2, bg, "
+                     f"or #rrggbb in {meta_path}")
+        if shape.get("kind") == "path":
+            if not PATH_DATA.match(str(shape.get("d", ""))):
+                sys.exit(f"{slug}: icon path data has unsupported characters "
+                         f"in {meta_path}")
+        elif shape.get("kind") == "circle":
+            for key in ("cx", "cy", "r"):
+                if not isinstance(shape.get(key), (int, float)):
+                    sys.exit(f"{slug}: icon circle needs numeric {key} in {meta_path}")
+        else:
+            sys.exit(f"{slug}: icon shapes must be path or circle in {meta_path}")
+
+
+def favicon_svg(game):
+    """Render the game's structured icon as a standalone favicon.svg."""
+    icon = game["icon"]
+    bg = game.get("iconBg") or "#1e0b1c"
+    fills = {"accent": game["accent"], "accent2": game["accent2"], "bg": bg}
+    vb = [float(v) for v in str(icon["viewBox"]).split()]
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{html.escape(str(icon["viewBox"]), quote=True)}">',
+        f'<rect x="{vb[0]:g}" y="{vb[1]:g}" width="{vb[2]:g}" height="{vb[3]:g}" '
+        f'rx="{vb[2] * 0.22:g}" fill="{bg}"/>',
+    ]
+    for shape in icon["shapes"]:
+        fill = fills.get(shape["fill"], shape["fill"])
+        if shape["kind"] == "path":
+            parts.append(f'<path d="{html.escape(str(shape["d"]), quote=True)}" fill="{fill}"/>')
+        else:
+            parts.append(
+                f'<circle cx="{shape["cx"]:g}" cy="{shape["cy"]:g}" '
+                f'r="{shape["r"]:g}" fill="{fill}"/>'
+            )
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
+
+
+def ensure_favicon(game, target):
+    """Ship dist/<slug>/favicon.svg and link it from the game page.
+
+    A game may ship its own dist/favicon.svg (custom favicon) or its
+    own <link rel="icon">; otherwise the builder generates the
+    favicon from the required game.json icon and injects the link.
+    """
+    custom = game["dir"] / "dist" / "favicon.svg"
+    if custom.is_file():
+        shutil.copyfile(custom, target / "favicon.svg")
+        print(f"   -> dist/{game['slug']}/favicon.svg (custom)")
+    else:
+        (target / "favicon.svg").write_text(favicon_svg(game))
+        print(f"   -> dist/{game['slug']}/favicon.svg (generated from icon)")
+    page = target / "index.html"
+    text = page.read_text()
+    if re.search(r'<link[^>]+rel=["\'](?:shortcut )?icon["\']', text, re.I):
+        return
+    link = '<link rel="icon" href="favicon.svg" type="image/svg+xml">'
+    if "</head>" in text:
+        text = text.replace("</head>", link + "\n</head>", 1)
+    elif re.search(r"<head[^>]*>", text, re.I):
+        text = re.sub(r"(<head[^>]*>)", r"\1\n" + link, text, count=1, flags=re.I)
+    else:
+        text = link + "\n" + text
+    page.write_text(text)
+
+
 def load_games():
     games = []
     for meta_path in sorted(ROOT.glob("*/game.json")):
@@ -208,6 +299,7 @@ def load_games():
         if not HEX.match(meta.get("iconBg", "")):
             meta.pop("iconBg", None)
         meta.setdefault("tags", [])
+        validate_icon(meta, meta_path)
         meta["dir"] = meta_path.parent
         games.append(meta)
     if not games:
@@ -226,6 +318,7 @@ def build_game(game):
     target.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(built, target / "index.html")
     print(f"   -> dist/{game['slug']}/index.html ({built.stat().st_size} bytes)")
+    ensure_favicon(game, target)
 
 
 def title_case_tag(tag):

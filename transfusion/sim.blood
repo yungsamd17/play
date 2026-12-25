@@ -90,6 +90,14 @@ pub const S_METER: u64 = 78
 pub const S_BEST_WIN_T: u64 = 79
 pub const S_WINS: u64 = 80
 pub const S_PAUSED: u64 = 81
+// Safe-area insets in logical UI units, supplied by the shell each
+// frame. S_RESERVE_R is wider than the raw right inset: it also
+// reserves the shell chip column (mute / fullscreen / pause) plus
+// clearance, so Blood UI never sits under the chips or a cutout.
+pub const S_INSET_T: u64 = 82
+pub const S_RESERVE_R: u64 = 83
+pub const S_INSET_B: u64 = 84
+pub const S_INSET_L: u64 = 85
 
 // Boss summoning meter: fills from kills (tanks worth much more) plus a
 // little from XP gems collected. No clock trigger, so aggressive play
@@ -863,6 +871,10 @@ fn gain_xp(mut st: [f32], amount: f32) {
 
 // Card layout shared by tap handling and rendering.
 // Portrait: three stacked cards. Landscape: three columns.
+// All layout happens inside layout_region(): the framebuffer minus
+// the safe-area insets and minus the reserved right gutter where the
+// shell chip column lives, so panels, cards and headings can never
+// slide under the chips, a camera cutout, or a home indicator.
 @derive(Copy)
 pub struct Rect {
     x: f32
@@ -871,82 +883,109 @@ pub struct Rect {
     h: f32
 }
 
-pub fn card_rect(i: u64, vw: f32, vh: f32) -> Rect {
+@derive(Copy)
+pub struct Insets {
+    t: f32
+    r: f32
+    b: f32
+    l: f32
+}
+
+pub fn insets_from_state(st: [f32]) -> Insets {
+    Insets { t: st[S_INSET_T], r: st[S_RESERVE_R], b: st[S_INSET_B], l: st[S_INSET_L] }
+}
+
+// Content region in logical UI units.
+pub fn layout_region(vw: f32, vh: f32, ins: Insets) -> Rect {
     let u = ui_scale(vw, vh)
     let lw = vw / u
     let lh = vh / u
+    Rect {
+        x: ins.l,
+        y: ins.t,
+        w: maxf(200.0, lw - ins.l - ins.r),
+        h: maxf(200.0, lh - ins.t - ins.b),
+    }
+}
+
+pub fn card_rect(i: u64, vw: f32, vh: f32, ins: Insets) -> Rect {
+    let u = ui_scale(vw, vh)
+    let rg = layout_region(vw, vh, ins)
     if vh >= vw {
-        let cw = minf(lw - 44.0, 430.0)
-        let ch = minf(168.0, lh * 0.205)
+        let cw = minf(rg.w - 44.0, 430.0)
+        // Cards shrink before the header space does, so the heading
+        // and the chip column above the first card always fit, even
+        // in a short browser-chrome viewport.
+        let ch = minf(minf(168.0, rg.h * 0.205), maxf(104.0, (rg.h - 176.0) / 3.0))
         let gap = 16.0
         let total = ch * 3.0 + gap * 2.0
-        let y0 = lh * 0.5 - total * 0.5 + 44.0
-        Rect { x: (lw * 0.5 - cw * 0.5) * u, y: (y0 + i.to_f32() * (ch + gap)) * u, w: cw * u, h: ch * u }
+        let y0 = maxf(rg.y + 132.0, rg.y + rg.h * 0.5 - total * 0.5 + 44.0)
+        Rect { x: (rg.x + rg.w * 0.5 - cw * 0.5) * u, y: (y0 + i.to_f32() * (ch + gap)) * u, w: cw * u, h: ch * u }
     } else {
         // Wide screens get a proper row of larger cards, capped so they
-        // stay card-sized on very large displays.
-        let cw = minf(300.0, lw * 0.29)
-        let ch = minf(300.0, lh * 0.62)
+        // stay card-sized on very large displays and inside the region.
+        let cw = minf(300.0, (rg.w - 72.0) / 3.0)
+        let ch = minf(300.0, rg.h * 0.62)
         let gap = 18.0
         let total = cw * 3.0 + gap * 2.0
-        let x0 = lw * 0.5 - total * 0.5
-        Rect { x: (x0 + i.to_f32() * (cw + gap)) * u, y: (lh * 0.5 - ch * 0.5 + 30.0) * u, w: cw * u, h: ch * u }
+        let x0 = rg.x + rg.w * 0.5 - total * 0.5
+        Rect { x: (x0 + i.to_f32() * (cw + gap)) * u, y: (rg.y + rg.h * 0.5 - ch * 0.5 + 30.0) * u, w: cw * u, h: ch * u }
     }
 }
 
-pub fn win_panel_rect(vw: f32, vh: f32) -> Rect {
+pub fn win_panel_rect(vw: f32, vh: f32, ins: Insets) -> Rect {
     let u = ui_scale(vw, vh)
-    let lw = vw / u
-    let lh = vh / u
+    let rg = layout_region(vw, vh, ins)
     if vh >= vw {
-        let pw = minf(lw - 40.0, 400.0)
-        let ph = minf(560.0, lh - 72.0)
-        Rect { x: (lw * 0.5 - pw * 0.5) * u, y: (lh * 0.5 - ph * 0.5) * u, w: pw * u, h: ph * u }
+        let pw = minf(rg.w - 40.0, 400.0)
+        let ph = minf(560.0, rg.h - 72.0)
+        Rect { x: (rg.x + rg.w * 0.5 - pw * 0.5) * u, y: (rg.y + rg.h * 0.5 - ph * 0.5) * u, w: pw * u, h: ph * u }
     } else {
-        let pw = minf(lw - 80.0, 620.0)
-        let ph = lh - 32.0
-        Rect { x: (lw * 0.5 - pw * 0.5) * u, y: (lh * 0.5 - ph * 0.5) * u, w: pw * u, h: ph * u }
+        let pw = minf(rg.w - 80.0, 620.0)
+        let ph = rg.h - 32.0
+        Rect { x: (rg.x + rg.w * 0.5 - pw * 0.5) * u, y: (rg.y + rg.h * 0.5 - ph * 0.5) * u, w: pw * u, h: ph * u }
     }
 }
 
-pub fn win_button_rect(i: u64, vw: f32, vh: f32) -> Rect {
+pub fn win_button_rect(i: u64, vw: f32, vh: f32, ins: Insets) -> Rect {
     let u = ui_scale(vw, vh)
-    let lw = vw / u
-    let p = win_panel_rect(vw, vh)
+    let rg = layout_region(vw, vh, ins)
+    let cx = rg.x + rg.w * 0.5
+    let p = win_panel_rect(vw, vh, ins)
     let py = p.y / u
     let ph = p.h / u
     if vh >= vw {
-        let bw = 264.0
+        let bw = minf(264.0, rg.w - 80.0)
         let bh = 58.0
-        Rect { x: (lw * 0.5 - bw * 0.5) * u, y: (py + ph - 142.0 + i.to_f32() * 70.0) * u, w: bw * u, h: bh * u }
+        Rect { x: (cx - bw * 0.5) * u, y: (py + ph - 142.0 + i.to_f32() * 70.0) * u, w: bw * u, h: bh * u }
     } else {
-        let bw = 248.0
+        let bw = minf(248.0, (rg.w - 96.0) * 0.5)
         let bh = 56.0
-        Rect { x: (lw * 0.5 - bw - 8.0 + i.to_f32() * (bw + 16.0)) * u, y: (py + ph - 74.0) * u, w: bw * u, h: bh * u }
+        Rect { x: (cx - bw - 8.0 + i.to_f32() * (bw + 16.0)) * u, y: (py + ph - 74.0) * u, w: bw * u, h: bh * u }
     }
 }
 
 // Pause overlay layout, shared by tap handling and rendering. The
 // mute / fullscreen / pause chips themselves live in the shell as one
-// aligned column, so they stay put on every screen.
-pub fn pause_panel_rect(vw: f32, vh: f32) -> Rect {
+// aligned column inside the reserved right gutter.
+pub fn pause_panel_rect(vw: f32, vh: f32, ins: Insets) -> Rect {
     let u = ui_scale(vw, vh)
-    let lw = vw / u
-    let lh = vh / u
-    let pw = minf(lw - 56.0, 380.0)
-    let ph = minf(312.0, lh - 64.0)
-    Rect { x: (lw * 0.5 - pw * 0.5) * u, y: (lh * 0.5 - ph * 0.5) * u, w: pw * u, h: ph * u }
+    let rg = layout_region(vw, vh, ins)
+    let pw = minf(rg.w - 56.0, 380.0)
+    let ph = minf(312.0, rg.h - 64.0)
+    Rect { x: (rg.x + rg.w * 0.5 - pw * 0.5) * u, y: (rg.y + rg.h * 0.5 - ph * 0.5) * u, w: pw * u, h: ph * u }
 }
 
-pub fn pause_button_rect(i: u64, vw: f32, vh: f32) -> Rect {
+pub fn pause_button_rect(i: u64, vw: f32, vh: f32, ins: Insets) -> Rect {
     let u = ui_scale(vw, vh)
-    let lw = vw / u
-    let p = pause_panel_rect(vw, vh)
+    let rg = layout_region(vw, vh, ins)
+    let cx = rg.x + rg.w * 0.5
+    let p = pause_panel_rect(vw, vh, ins)
     let py = p.y / u
     let ph = p.h / u
-    let bw = minf(264.0, lw - 112.0)
+    let bw = minf(264.0, rg.w - 112.0)
     let bh = 58.0
-    Rect { x: (lw * 0.5 - bw * 0.5) * u, y: (py + ph - 150.0 + i.to_f32() * 72.0) * u, w: bw * u, h: bh * u }
+    Rect { x: (cx - bw * 0.5) * u, y: (py + ph - 150.0 + i.to_f32() * 72.0) * u, w: bw * u, h: bh * u }
 }
 
 // Back to the title screen from the pause menu. Best stats from the
@@ -1540,7 +1579,7 @@ fn handle_tap(mut st: [f32], tap: u32) {
     if st[S_PAUSED] > 0.5 {
         let i: u64 = 0
         while i < 2 {
-            let r = pause_button_rect(i, st[S_VW], st[S_VH])
+            let r = pause_button_rect(i, st[S_VW], st[S_VH], insets_from_state(st))
             if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
                 if i == 0 {
                     st[S_PAUSED] = 0.0
@@ -1558,7 +1597,7 @@ fn handle_tap(mut st: [f32], tap: u32) {
     } else if st[S_PHASE] == PHASE_LEVEL {
         let i: u64 = 0
         while i < 3 {
-            let r = card_rect(i, st[S_VW], st[S_VH])
+            let r = card_rect(i, st[S_VW], st[S_VH], insets_from_state(st))
             if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
                 let id = if i == 0 { st[S_CHOICE0] } else if i == 1 { st[S_CHOICE1] } else { st[S_CHOICE2] }
                 apply_upgrade(mut st, id)
@@ -1577,7 +1616,7 @@ fn handle_tap(mut st: [f32], tap: u32) {
             if st[S_OVER_T] > 1.4 {
                 let i: u64 = 0
                 while i < 2 {
-                    let r = win_button_rect(i, st[S_VW], st[S_VH])
+                    let r = win_button_rect(i, st[S_VW], st[S_VH], insets_from_state(st))
                     if tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h {
                         if i == 0 {
                             reset_run(mut st)
@@ -1721,9 +1760,16 @@ fn update(mut st: [f32], input: u32, dt_raw: f32, seed: u32, best_packed: u32, b
 // ---------- exports ----------
 
 @export("game_frame")
-pub fn game_frame(mut fb: [u8], mut st: [f32], w: u32, h: u32, input: u32, dt_ms: u32, seed: u32, best_packed: u32, best_win_packed: u32, tap: u32, joy_vec: u32, joy_base: u32) -> u32 {
+pub fn game_frame(mut fb: [u8], mut st: [f32], w: u32, h: u32, input: u32, dt_ms: u32, seed: u32, best_packed: u32, best_win_packed: u32, tap: u32, joy_vec: u32, joy_base: u32, inset_tr: u32, inset_bl: u32) -> u32 {
     st[S_VW] = w.to_f32()
     st[S_VH] = h.to_f32()
+    // Packed safe-area insets in framebuffer pixels (top<<16|reserve
+    // right, bottom<<16|left), stored in logical UI units.
+    let iu = ui_scale(w.to_f32(), h.to_f32())
+    st[S_INSET_T] = (inset_tr / 65536).to_f32() / iu
+    st[S_RESERVE_R] = (inset_tr % 65536).to_f32() / iu
+    st[S_INSET_B] = (inset_bl / 65536).to_f32() / iu
+    st[S_INSET_L] = (inset_bl % 65536).to_f32() / iu
     if joy_vec >= 2147483648 {
         st[S_JOY_ON] = 1.0
         st[S_JOY_X] = (((joy_vec / 2048) % 2048).to_f32() - 1000.0) / 1000.0
@@ -1940,29 +1986,38 @@ test "ui layout fits every screen size" {
         let vh = sizes_h[k]
         let u = ui_scale(vw, vh)
         assert u >= 0.8 && u <= 1.7
+        // Portrait cutout + chip gutter, landscape side notch + gutter.
+        let ins = if vh >= vw {
+            Insets { t: 28.0, r: 70.0, b: 20.0, l: 0.0 }
+        } else {
+            Insets { t: 0.0, r: 80.0, b: 12.0, l: 36.0 }
+        }
         let i: u64 = 0
         while i < 3 {
-            let r = card_rect(i, vw, vh)
-            assert r.x >= 0.0 && r.y >= 0.0
-            assert r.x + r.w <= vw + 0.5 && r.y + r.h <= vh + 0.5
+            let r = card_rect(i, vw, vh, ins)
+            // Inside the content region: clear of insets and gutter.
+            assert r.x >= ins.l * u - 0.5 && r.y >= ins.t * u - 0.5
+            assert r.x + r.w <= vw - ins.r * u + 0.5 && r.y + r.h <= vh - ins.b * u + 0.5
             // Generous tap targets at every size.
             assert r.w >= 180.0 && r.h >= 110.0
             i += 1
         }
-        let p = win_panel_rect(vw, vh)
+        let p = win_panel_rect(vw, vh, ins)
+        assert p.x >= ins.l * u - 0.5 && p.x + p.w <= vw - ins.r * u + 0.5
         assert p.x >= 0.0 && p.y >= 0.0 && p.x + p.w <= vw + 0.5 && p.y + p.h <= vh + 0.5
         let b: u64 = 0
         while b < 2 {
-            let r = win_button_rect(b, vw, vh)
+            let r = win_button_rect(b, vw, vh, ins)
             assert r.x >= p.x - 0.5 && r.x + r.w <= p.x + p.w + 0.5
             assert r.y >= p.y && r.y + r.h <= p.y + p.h + 0.5
             b += 1
         }
-        let pp = pause_panel_rect(vw, vh)
-        assert pp.x >= 0.0 && pp.y >= 0.0 && pp.x + pp.w <= vw + 0.5 && pp.y + pp.h <= vh + 0.5
+        let pp = pause_panel_rect(vw, vh, ins)
+        assert pp.x >= ins.l * u - 0.5 && pp.y >= ins.t * u - 0.5
+        assert pp.x + pp.w <= vw - ins.r * u + 0.5 && pp.y + pp.h <= vh - ins.b * u + 0.5
         let pb: u64 = 0
         while pb < 2 {
-            let r = pause_button_rect(pb, vw, vh)
+            let r = pause_button_rect(pb, vw, vh, ins)
             assert r.x >= pp.x - 0.5 && r.x + r.w <= pp.x + pp.w + 0.5
             assert r.y >= pp.y && r.y + r.h <= pp.y + pp.h + 0.5
             assert r.h >= 44.0

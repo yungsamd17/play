@@ -6,6 +6,18 @@
 <meta name="theme-color" content="#14060f">
 <title>Transfusion</title>
 <style>
+  :root {
+    /* Safe-area insets, read by the shell probe below. The vars are
+       the single source: env() on real devices, overridable in tests. */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+  }
+  #safe-probe {
+    position: fixed; visibility: hidden; pointer-events: none;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  }
   html, body {
     margin: 0; padding: 0; height: 100%; overflow: hidden;
     background: #14060f; overscroll-behavior: none;
@@ -55,6 +67,7 @@
 </head>
 <body>
 <canvas id="game"></canvas>
+<div id="safe-probe" aria-hidden="true"></div>
 <div id="chips">
 <button id="mute" class="chip" type="button" aria-label="Mute sound" title="Mute (M)">
   <svg class="icon-sound" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 9.4v5.2h3.6L13 18.6V5.4L7.8 9.4H4.2z" fill="#f5ebdd" stroke="#f5ebdd" stroke-width="1.6" stroke-linejoin="round"/><path d="M15.6 9.2a4 4 0 0 1 0 5.6M18.1 6.9a7.4 7.4 0 0 1 0 10.2" fill="none" stroke="#ffc53d" stroke-width="2.1" stroke-linecap="round"/></svg>
@@ -136,17 +149,30 @@ window.addEventListener("resize", resize);
 window.addEventListener("orientationchange", () => setTimeout(resize, 60));
 
 // ---- chip column: mute, fullscreen, pause ----
-// One column, one size, one right edge on every screen. Position
-// mirrors the logical UI space: first chip center at y=92 logical
-// units (inside the HUD panel row during play), right edge inset
-// 14 logical units. Pause is last so hiding it on title/game-over
-// never shifts mute or fullscreen.
+// One column, one size, one right edge on every screen, inside the
+// safe area. The shell reserves a right gutter for the column and
+// passes it (plus the safe-area insets) to Blood every frame, so the
+// Blood UI lays out in the remaining region and never slides under
+// the chips, a camera cutout, or a home indicator.
 const chipsEl = document.getElementById("chips");
 const muteBtn = document.getElementById("mute");
 const fsBtn = document.getElementById("fs");
 const pauseBtn = document.getElementById("pause");
+const safeProbe = document.getElementById("safe-probe");
 const fsSupported = !!(document.documentElement.requestFullscreen &&
   document.fullscreenEnabled !== false);
+// Packed insets in framebuffer pixels for Blood:
+// insetTR = top<<16 | reserved-right, insetBL = bottom<<16 | left.
+let packedInsetTR = 0, packedInsetBL = 0;
+function safeInsetsCss() {
+  const cs = getComputedStyle(safeProbe);
+  return {
+    top: parseFloat(cs.paddingTop) || 0,
+    right: parseFloat(cs.paddingRight) || 0,
+    bottom: parseFloat(cs.paddingBottom) || 0,
+    left: parseFloat(cs.paddingLeft) || 0,
+  };
+}
 function positionChips() {
   const [fw, fh] = computeSize();
   const u = fh >= fw
@@ -155,8 +181,12 @@ function positionChips() {
   const scale = u * window.innerWidth / fw; // CSS px per logical unit
   const d = Math.max(40, 40 * scale);
   const gap = Math.max(9, 12 * scale);
-  chipsEl.style.right = Math.max(10, 14 * scale) + "px";
-  chipsEl.style.top = Math.max(10, 92 * scale - d / 2) + "px";
+  const margin = Math.max(10, 14 * scale);
+  const clearance = Math.max(6, 8 * scale);
+  const safe = safeInsetsCss();
+  // Chips align with the HUD panel top (region top + 10 logical).
+  chipsEl.style.right = (safe.right + margin) + "px";
+  chipsEl.style.top = (safe.top + 10 * scale) + "px";
   chipsEl.style.gap = gap + "px";
   for (const btn of [muteBtn, fsBtn, pauseBtn]) {
     btn.style.width = d + "px";
@@ -164,13 +194,21 @@ function positionChips() {
     btn.style.borderWidth = Math.max(1.5, 2.2 * scale) + "px";
   }
   fsBtn.style.display = fsSupported ? "flex" : "none";
+  // Reserve = safe right + margin + chip + clearance, so Blood
+  // content ends a clear gap before the chip column's left edge.
+  const reserveCss = safe.right + margin + d + clearance;
+  const pxX = fw / window.innerWidth;
+  const pxY = fh / window.innerHeight;
+  const cap = (v) => Math.max(0, Math.min(65535, Math.round(v)));
+  packedInsetTR = ((cap(safe.top * pxY) << 16) | cap(reserveCss * pxX)) >>> 0;
+  packedInsetBL = ((cap(safe.bottom * pxY) << 16) | cap(safe.left * pxX)) >>> 0;
 }
 function syncFs() {
   const full = !!document.fullscreenElement;
   fsBtn.classList.toggle("is-full", full);
   fsBtn.setAttribute("aria-label", full ? "Exit fullscreen" : "Enter fullscreen");
-  positionChips();
   resize();
+  positionChips();
 }
 function toggleFs() {
   if (!fsSupported) return;
@@ -200,6 +238,8 @@ chipPress(fsBtn, toggleFs);
 chipPress(pauseBtn, () => { chipQueue |= IN_PAUSE; });
 if (fsSupported) document.addEventListener("fullscreenchange", syncFs);
 window.addEventListener("resize", positionChips);
+window.addEventListener("orientationchange", () => setTimeout(positionChips, 60));
+if (window.visualViewport) window.visualViewport.addEventListener("resize", positionChips);
 positionChips();
 
 function queueTap(clientX, clientY) {
@@ -397,7 +437,8 @@ async function boot() {
     chipQueue = 0;
     if (enterQueued) { bits |= IN_ENTER; enterQueued = false; }
     const ret = exports_.game_frame(fbPtr, fbBytes, statePtr, STATE_FLOATS,
-      viewW, viewH, bits, dtMs, seed, bestPacked, bestWinPacked, tap, joyVec, joyBase) >>> 0;
+      viewW, viewH, bits, dtMs, seed, bestPacked, bestWinPacked, tap, joyVec, joyBase,
+      packedInsetTR, packedInsetBL) >>> 0;
     // Cached framebuffer view; rebuilt only if WASM memory grew (which
     // detaches the old buffer) or the size changed.
     if (!srcView || srcView.buffer !== exports_.memory.buffer || srcView.byteLength !== fbBytes) {
