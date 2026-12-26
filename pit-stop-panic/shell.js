@@ -34,6 +34,7 @@ let startTime = performance.now();
 let prevWheelsOff = false;
 let wheelAnimStart = -10;
 let prevTask = "";
+let crewIn = 1; // 0 = waiting back from the car, 1 = in at the corners
 
 const bestScore = Number(localStorage.getItem("pitstop_best_score") || 0);
 const bestFastest = Number(localStorage.getItem("pitstop_best_fastest") || 0);
@@ -841,7 +842,9 @@ function drawTimingBar(L) {
   rr(bar.x - 10, bar.y - 6, bar.w + 20, bar.h + 12, 20); ctx.stroke();
   const label = view.phase === "arriving" ? "CAR INCOMING…"
     : view.phase === "launching" ? "GO GO GO!" : view.task;
-  shadowText(label, L.cx, bar.y + 24, L.portrait ? 34 : 30, "#fff8ea");
+  const labelSize = view.phase === "arriving" && L.portrait ? 25
+    : L.portrait ? 34 : 30;
+  shadowText(label, L.cx, bar.y + 24, labelSize, "#fff8ea");
   const pipY = bar.y + 50;
   for (let i = 0; i < view.taskCount; i++) {
     const px = L.cx + (i - (view.taskCount - 1) / 2) * 30;
@@ -1027,11 +1030,16 @@ function updateChips() {
   chips.mute.setAttribute("aria-label", muted ? "Unmute" : "Mute");
 }
 
-// Crew + props around the car. behind=true draws the far side first.
-function drawSceneActors(L, G, now, carCx, behind) {
+// Crew in the pit box, anchored to the box centre (G.cx), never to the
+// car. They wait back from the car path during roll-in, move in to the
+// corners once it stops, and step back again as it launches, repeating
+// for every car. crewIn (0 waiting, 1 in) eases between the two so
+// nobody teleports. behind=true draws the far side first.
+function drawSceneActors(L, G, now, behind) {
   const u = G.u;
   const working = view.phase === "working" || view.screen === "title";
   const hopBase = view.judge === "PERFECT" && view.judgeT > 0 ? 14 : 5;
+  const back = 1 - crewIn * crewIn * (3 - 2 * crewIn); // smoothstep
   const crew = [
     // x offset (car units), y offset, color, angle toward car, phase
     [38, -G.crewY, 0, Math.PI / 2, 0],      // front far
@@ -1044,13 +1052,14 @@ function drawSceneActors(L, G, now, carCx, behind) {
   for (const [ox, oy, ci, ang, ph] of crew) {
     const isBehind = oy < 0;
     if (isBehind !== behind) continue;
-    if (!working && Math.abs(ox) < 50) {
-      // During arrive/launch crew step back toward the wall / lane edge.
-      const back = view.phase === "working" ? 0 : Math.sign(oy || 1) * 7;
-      var extraY = back;
-    } else var extraY = 0;
-    const hop = working ? Math.abs(Math.sin(now / 230 + ph)) * hopBase * (u / 3.4) : 0;
-    drawCrew(carCx + ox * u, G.cy + (oy + extraY) * u, u * 0.44,
+    // Waiting positions: back toward the wall / lane edge and spread
+    // along the box; the rear jack crew steps back along the lane.
+    const extraY = Math.sign(oy) * 10 * back;
+    const extraX = (oy === 0 ? -10 : Math.sign(ox) * 4) * back;
+    // Small anticipation hop while waiting, full hop while working.
+    const hop = Math.abs(Math.sin(now / 230 + ph)) *
+      (2.5 + (hopBase - 2.5) * crewIn) * (u / 3.4);
+    drawCrew(G.cx + (ox + extraX) * u, G.cy + (oy + extraY) * u, u * 0.44,
       CREW_COLORS[ci % CREW_COLORS.length], hop, ang);
   }
 }
@@ -1084,6 +1093,13 @@ function frame(ts) {
   const now = ts - startTime;
   state = game.tick(state, dt);
   view = JSON.parse(game.view_json(state));
+
+  // Crew converge after the car stops, step back for launch.
+  if (!view.paused) {
+    const crewTarget = view.phase === "working" || view.screen === "title" ? 1 : 0;
+    const step = dt / 0.38;
+    crewIn += Math.max(-step, Math.min(step, crewTarget - crewIn));
+  }
 
   // Visual animation triggers from view changes.
   if ((view.wheelsOff === 1) !== prevWheelsOff) {
@@ -1157,7 +1173,7 @@ function frame(ts) {
     }
   }
 
-  drawSceneActors(L, G, now, carCx, true);
+  drawSceneActors(L, G, now, true);
   drawCar(carCx, G.cy, G,
     isTitle ? 0 : view.carColor,
     isTitle ? 17 : view.carDisplayNumber, {
@@ -1166,7 +1182,7 @@ function frame(ts) {
       spin: moving ? now / 60 : 0.6,
       wobble, now,
     });
-  drawSceneActors(L, G, now, carCx, false);
+  drawSceneActors(L, G, now, false);
 
   // Fuel hose from rig to car during the fuel job (and title hero).
   const fueling = !isTitle && view.phase === "working" && view.task === "FUEL UP";
