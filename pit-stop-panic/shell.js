@@ -488,7 +488,7 @@ function drawTitle(L, now, groundY) {
   text("One button. Ninety seconds. Every car counts.",
     L.cx, titleY + titleSize * 1.62, 16, "#cfe8e2", "center", 600);
   // How-to legend in the open space between subtitle and hero car.
-  const legendW = Math.min(400, L.w - 64);
+  const legendW = Math.min(420, L.w - 32);
   const legendY = titleY + titleSize * 1.62 + 34;
   const legendH = 118;
   if (buttonY - legendY > legendH + 150) {
@@ -503,9 +503,15 @@ function drawTitle(L, now, groundY) {
     ];
     rows.forEach(([color, label, desc], i) => {
       const ry = legendY + 28 + i * 34;
-      circle(L.cx - legendW / 2 + 30, ry, 9, color);
-      text(label, L.cx - legendW / 2 + 52, ry, 17, "#fff8ea", "left", 900);
-      text(desc, L.cx - legendW / 2 + 142, ry, 15, "#cfe8e2", "left", 600);
+      const left = L.cx - legendW / 2;
+      circle(left + 26, ry, 9, color);
+      text(label, left + 46, ry, 16, "#fff8ea", "left", 900);
+      // Shrink the description to fit the panel at any width.
+      const descX = left + 134;
+      const descMax = legendW - 134 - 18;
+      ctx.font = `600 15px system-ui, "Segoe UI", Roboto, sans-serif`;
+      const descSize = Math.min(15, 15 * descMax / ctx.measureText(desc).width);
+      text(desc, descX, ry, descSize, "#cfe8e2", "left", 600);
     });
   }
   const scale = Math.min(L.w / 520, (buttonY - titleY) / 330, 1.2);
