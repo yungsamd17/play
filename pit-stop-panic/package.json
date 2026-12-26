@@ -1,0 +1,1 @@
+{"description":"Build tooling for Pit Stop Panic (bundling the Gleam output into one HTML file).","devDependencies":{"esbuild":"0.28.2"},"engines":{"node":">=20"},"name":"pit-stop-panic","private":true,"type":"module"}

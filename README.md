@@ -11,6 +11,10 @@ each game is hosted here under
   [Blood](https://blood-lang.org/) programming language and compiled to
   WebAssembly. Play at
   [yungsamd17.github.io/play/transfusion](https://yungsamd17.github.io/play/transfusion/).
+- [Pit Stop Panic](pit-stop-panic/) - a one-button pit crew timing game
+  written in [Gleam](https://gleam.run) and compiled to JavaScript. Play
+  at
+  [yungsamd17.github.io/play/pit-stop-panic](https://yungsamd17.github.io/play/pit-stop-panic/).
 
 ## How it works
 

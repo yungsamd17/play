@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Pit Stop Panic</title>
+<style>
+  :root {
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%; overflow: hidden; background: #0a2129;
+    font-family: system-ui, "Segoe UI", Roboto, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none; overscroll-behavior: none;
+  }
+  #game { display: block; position: fixed; inset: 0; }
+  #safe-probe {
+    position: fixed; visibility: hidden; pointer-events: none;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  }
+  .chip {
+    position: fixed; z-index: 10;
+    width: 52px; height: 52px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(16, 46, 56, 0.92);
+    border: 2px solid rgba(126, 224, 210, 0.45);
+    color: #fff8ea; cursor: pointer; padding: 0;
+  }
+  .chip:active { transform: scale(0.94); }
+  #chip-mute { top: calc(var(--safe-top) + 14px); right: calc(var(--safe-right) + 14px); }
+  #chip-fs { top: calc(var(--safe-top) + 78px); right: calc(var(--safe-right) + 14px); }
+  #chip-pause { top: calc(var(--safe-top) + 14px); right: calc(var(--safe-right) + 14px); }
+  .chip svg { width: 26px; height: 26px; display: block; }
+  .chip .icon-muted { display: none; }
+  .chip.muted .icon-muted { display: block; }
+  .chip.muted .icon-sound { display: none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="safe-probe"></div>
+<button class="chip" id="chip-mute" aria-label="Mute">
+  <svg class="icon-sound" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M4 9.5v5h3.5L12 18.6V5.4L7.5 9.5H4Z" fill="#fff8ea"/>
+    <path d="M15 9.2a4 4 0 0 1 0 5.6M17.4 6.8a7.4 7.4 0 0 1 0 10.4" stroke="#ffd23f" stroke-width="2" stroke-linecap="round"/>
+  </svg>
+  <svg class="icon-muted" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M4 9.5v5h3.5L12 18.6V5.4L7.5 9.5H4Z" fill="#8fa5ad"/>
+    <path d="M15.5 9.5l5 5M20.5 9.5l-5 5" stroke="#ff5d47" stroke-width="2.2" stroke-linecap="round"/>
+  </svg>
+</button>
+<button class="chip" id="chip-fs" aria-label="Fullscreen">
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke="#fff8ea" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</button>
+<button class="chip" id="chip-pause" aria-label="Pause">
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <rect x="6" y="5" width="4.4" height="14" rx="2.2" fill="#fff8ea"/>
+    <rect x="13.6" y="5" width="4.4" height="14" rx="2.2" fill="#fff8ea"/>
+  </svg>
+</button>
+<script>/*__BUNDLE__*/</script>
+</body>
+</html>

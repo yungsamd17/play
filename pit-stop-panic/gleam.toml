@@ -1,0 +1,14 @@
+name = "pit_stop_panic"
+version = "1.0.0"
+description = "Pit Stop Panic: a one-button pit crew timing game in Gleam"
+licences = ["MIT"]
+target = "javascript"
+
+[dependencies]
+gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+
+[dev_dependencies]
+gleeunit = ">= 1.0.0 and < 2.0.0"
+
+[javascript]
+runtime = "nodejs"
