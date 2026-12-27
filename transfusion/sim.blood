@@ -423,6 +423,28 @@ pub fn boss_index(st: [f32]) -> i64 {
     -1
 }
 
+// Low HP for rescue offers: the same threshold that already makes the
+// heal card more likely outside the boss fight.
+priv fn is_low_hp(hp: f32, maxhp: f32) -> bool {
+    hp < maxhp * 0.55
+}
+
+fn boss_fight_low_hp(st: [f32]) -> bool {
+    boss_index(st) >= 0 && is_low_hp(st[S_HP], st[S_MAXHP])
+}
+
+// Chance a killed mob drops a 25 HP heart. Outside the boss fight the
+// original rates stand; during it mobs drop hearts far more often, and
+// more again while the player is low, so the summoned swarm is a way
+// back into the fight. Tanks always drop one while the player is low.
+priv fn heart_drop_chance(kind: f32, boss_alive: bool, low_hp: bool) -> f32 {
+    if kind > 1.5 {
+        if boss_alive && low_hp { 1.0 } else if boss_alive { 0.7 } else { 0.4 }
+    } else {
+        if boss_alive && low_hp { 0.12 } else if boss_alive { 0.06 } else { 0.012 }
+    }
+}
+
 fn spawn_particle(mut st: [f32], x: f32, y: f32, vx: f32, vy: f32, life: f32, size: f32, color_idx: f32) {
     let head = st[S_P_HEAD].to_u64() % P_COUNT
     st[S_P_HEAD] = ((head + 1) % P_COUNT).to_f32()
@@ -665,16 +687,17 @@ fn damage_enemy(mut st: [f32], i: u64, dmg: f32, kx: f32, ky: f32) {
         let count: u64 = if kind > 1.5 { 30 } else if kind > 0.5 { 10 } else { 16 }
         burst(mut st, x, y, count, if kind > 1.5 { 190.0 } else { 150.0 }, if kind > 1.5 { 5.5 } else { 4.0 }, color_idx, 0.55)
         burst(mut st, x, y, 6, 90.0, 3.0, 1.0, 0.4)
+        let heart_chance = heart_drop_chance(kind, boss_index(st) >= 0, is_low_hp(st[S_HP], st[S_MAXHP]))
         if kind > 1.5 {
             drop_gem(mut st, x, y, 6.0, 0.0)
             drop_gem(mut st, x + 14.0, y, 2.0, 0.0)
-            if rng01(mut st) < 0.4 {
+            if rng01(mut st) < heart_chance {
                 drop_gem(mut st, x - 14.0, y + 8.0, 25.0, 1.0)
             }
             st[S_SHAKE] = maxf(st[S_SHAKE], 3.5)
         } else {
             drop_gem(mut st, x, y, 1.0, 0.0)
-            if rng01(mut st) < 0.012 {
+            if rng01(mut st) < heart_chance {
                 drop_gem(mut st, x + 10.0, y - 6.0, 25.0, 1.0)
             }
         }
@@ -782,7 +805,7 @@ fn upgrade_weight(st: [f32], id: f32) -> f32 {
     } else if id == UP_BOLT {
         if st[S_BOLT_LVL] >= 8.0 { 0.0 } else { 2.2 }
     } else if id == UP_HEAL {
-        if st[S_HP] < st[S_MAXHP] * 0.55 { 2.4 } else { 0.35 }
+        if is_low_hp(st[S_HP], st[S_MAXHP]) { 2.4 } else { 0.35 }
     } else if id == UP_SPEED {
         if st[S_SPEED] >= 300.0 { 0.0 } else { 1.3 }
     } else if id == UP_MAGNET {
@@ -795,6 +818,13 @@ fn upgrade_weight(st: [f32], id: f32) -> f32 {
 fn gen_choices(mut st: [f32]) {
     let picked: [f32; 3] = [-1.0, -1.0, -1.0]
     let slot: u64 = 0
+    // Boss fight at low HP: always offer both ways back, the plain heal
+    // and the +25 max health perk, with one regular card beside them.
+    if boss_fight_low_hp(st) {
+        picked[0] = UP_HEAL
+        picked[1] = UP_VITALITY
+        slot = 2
+    }
     while slot < 3 {
         let total = 0.0
         let id: u64 = 0
@@ -2039,6 +2069,46 @@ test "boss summoning meter and stats" {
     assert enemy_base_hp(2.0) == 140.0
     assert contact_damage(0.0) == 7.0
     assert contact_damage(2.0) == 15.0
+}
+
+test "boss fight low hp always offers heal and vitality" {
+    assert is_low_hp(54.0, 100.0)
+    assert !is_low_hp(55.0, 100.0)
+    assert !is_low_hp(90.0, 100.0)
+    // Heart drops: original rates outside the boss fight, higher in it,
+    // highest while low. Tanks guarantee one while low in the fight.
+    assert heart_drop_chance(0.0, false, true) == 0.012
+    assert heart_drop_chance(0.0, true, false) == 0.06
+    assert heart_drop_chance(0.0, true, true) == 0.12
+    assert heart_drop_chance(1.0, true, true) == 0.12
+    assert heart_drop_chance(2.0, false, true) == 0.4
+    assert heart_drop_chance(2.0, true, false) == 0.7
+    assert heart_drop_chance(2.0, true, true) == 1.0
+    // Every level-up in the fight at low HP offers both rescue cards,
+    // plus a third card that is neither of them.
+    let st: [f32; 1700] = [0.0; 1700]
+    st[S_HP] = 40.0
+    st[S_MAXHP] = 100.0
+    st[S_SEED] = 12345.0
+    st[S_SPEED] = 200.0
+    st[S_MAGNET] = 138.0
+    st[E_BASE] = 1.0
+    st[E_BASE + 7] = BOSS_KIND
+    assert boss_fight_low_hp(st)
+    let i: u64 = 0
+    while i < 50 {
+        gen_choices(mut st)
+        assert st[S_CHOICE0] == UP_HEAL
+        assert st[S_CHOICE1] == UP_VITALITY
+        assert st[S_CHOICE2] != UP_HEAL && st[S_CHOICE2] != UP_VITALITY
+        i += 1
+    }
+    // Full health in the fight, or low with no boss, is not a rescue.
+    st[S_HP] = 90.0
+    assert !boss_fight_low_hp(st)
+    st[S_HP] = 40.0
+    st[E_BASE] = 0.0
+    assert !boss_fight_low_hp(st)
 }
 
 test "hash rng is deterministic and in range" {
